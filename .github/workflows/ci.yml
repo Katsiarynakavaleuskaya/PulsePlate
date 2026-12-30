@@ -1761,6 +1761,7 @@ jobs:
                 ;;
               openapi_contract)
                 add_suite \
+                  tests/test_account_auth.py \
                   tests/test_application_metadata.py \
                   tests/test_canonical_openapi_policy.py \
                   tests/test_main_paywall_bootstrap.py \
@@ -2585,6 +2586,7 @@ jobs:
                 ;;
               openapi_contract)
                 add_suite \
+                  tests/test_account_auth.py \
                   tests/test_application_metadata.py \
                   tests/test_canonical_openapi_policy.py \
                   tests/test_main_paywall_bootstrap.py \

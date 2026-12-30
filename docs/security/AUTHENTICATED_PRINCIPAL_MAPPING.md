@@ -3,8 +3,9 @@
 ## Purpose
 
 This document records the current PulsePlate authenticated-principal mapping
-contract. Account sessions cover only self-read and logout. This work does
-not complete full BOLA, does not implement runtime alerting, and preserves
+contract. Account sessions cover self-read, logout and four owner-scoped
+profile operations. This work does not complete full BOLA,
+does not implement runtime alerting, and preserves
 existing API-key-derived subjects for their original consumers.
 
 The current runtime contract is:
@@ -16,8 +17,9 @@ credential or transport auth -> principal source -> ownership policy -> route/ob
 ## Native Apple account sessions
 
 Apply migration `202612190001` before starting readers that query account
-ownership. Keep issuance off until every old API and support worker that
-could expose a contact-free user has stopped. Only then set
+ownership, then `202612190002` before serving profile requests, including
+reads and restrictions. Keep issuance off until every old API and support
+worker that could expose a contact-free user has stopped. Only then set
 `ACCOUNT_LEGACY_WORKERS_DRAINED=true` in the admitted environment.
 Both that confirmation and `FEATURE_ACCOUNT_APPLE_SIGN_IN=true` are
 required to start or exchange a challenge. See `app/security/account_session.py:61`.
@@ -54,17 +56,31 @@ been verified.
    Numeric matches with journal or analyzer identifiers confer no access.
    Old CRUD and support helpers reject native owners before exposing data.
 
-For rollback disable issuance and self-read, retain logout, and revoke affected
-generations. Preserve all identity rows. Once an account exists, restore only
-versions that enforce the same isolation. Downgrade refuses populated account
+The six AccountBearer operations are `GET /api/v1/account/me`,
+`POST /api/v1/auth/logout`, `GET /api/v1/account/profile` and the three
+POST operations under `/api/v1/account/profile/` for `preview`, `confirm`
+and `restrict`. Apple start and exchange precede session issuance.
+Each profile operation locks the authenticated session and derives the owner
+from it in the same transaction. PostgreSQL applies that owner's row policy
+with transaction-local context (`app/services/account_profile.py:242`).
+Saving a profile does not grant FitChef access. Planning prompts require a
+separate permission for the current goal and notice within its active period.
+
+For profile rollback disable `FEATURE_ACCOUNT_PROFILE` to stop preview and
+confirmation. With account sessions enabled, owners can still read, pause,
+withdraw or revoke permission. Preserve profile data and restrictions.
+For account rollback disable issuance and authenticated reads, retain logout,
+and revoke affected generations. Preserve all identity rows. Once an account
+exists, restore only versions that enforce the same isolation. Downgrade refuses populated account
 data. SQLite migration requires a dedicated offline connection with foreign
 keys off for the parent-table rebuild. Verify child integrity before reopening.
 
 Run the server account tests on the isolated VPS checkout. For the
-PostgreSQL concurrency and connection reuse case, set
+PostgreSQL concurrency, row isolation and connection reuse cases, set
 `SEC_AUTH_TEST_DATABASE_URL` to a dedicated, migrated `sec01` database
 using the non-owner `secapp` role without superuser or RLS bypass privileges.
-Without it the PostgreSQL case skips and provides no concurrency evidence.
+Without it the PostgreSQL cases skip and provide no concurrency or row
+isolation evidence.
 
 ```bash
 python -m pytest -q -ra tests/test_account_auth.py tests/edges/test_account_auth_edges.py
@@ -82,7 +98,8 @@ These fixtures do not verify an Apple device, Apple credentials or production.
 
 | Surface | Current code source | Principal source | Ownership policy |
 | --- | --- | --- | --- |
-| Own account and logout | `app/routers/account.py:90` | `ACCOUNT_SESSION` | `AUTHENTICATED_SUBJECT` |
+| Own account and logout | `app/routers/account.py:194`, `app/routers/account.py:201` | `ACCOUNT_SESSION` | `AUTHENTICATED_SUBJECT` |
+| Own profile read, preview, confirm and restrict | `app/routers/account.py:213`, `app/security/account_session.py:204` | `ACCOUNT_SESSION` | `AUTHENTICATED_SUBJECT` |
 | PRO/VIP header or cookie tier context | `app/middleware/api_tiers.py:96` (`TierAuthContext`), `app/middleware/api_tiers.py:472` (`resolve_pro_auth_context`) | `CREDENTIAL_DERIVED_SUBJECT` | `AUTHENTICATED_SUBJECT` |
 | API-key-derived subject | `app/middleware/api_tiers.py:738` (`derive_subject_id_from_api_key`), `app/middleware/api_tiers.py:770` (`CurrentUser`), `app/middleware/api_tiers.py:782` (`get_current_user`) | `CREDENTIAL_DERIVED_SUBJECT` | `AUTHENTICATED_SUBJECT` |
 | Manual RU/BY billing transport | `app/routers/billing.py:165` (`_validate_billing_transport_key`), `app/routers/billing.py:279` (`_get_effective_manual_billing_key_validator`), `app/services/payments_activation.py:1238` (`issuer_from_api_key`) | `BILLING_ISSUER` | `ISSUER_SCOPED` |
@@ -94,7 +111,7 @@ The security classification source of truth remains
 `tests/security/_api_authz_contracts.py:62` (`PrincipalSource`) and
 `tests/security/_api_authz_contracts.py:74` (`OwnershipPolicy`). The PRO/VIP
 subject tuple is defined at `tests/security/_api_authz_contracts.py:153`, and
-the billing route contract starts at `tests/security/_api_authz_contracts.py:210`.
+the billing route contract starts at `tests/security/_api_authz_contracts.py:224`.
 
 ## Boundaries
 

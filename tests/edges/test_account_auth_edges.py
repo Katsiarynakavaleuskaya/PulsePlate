@@ -16,7 +16,7 @@ from dataclasses import dataclass, field
 from hashlib import sha256
 from pathlib import Path
 from threading import Barrier, BoundedSemaphore
-from typing import Any
+from typing import TYPE_CHECKING, Any
 from unittest.mock import patch
 from urllib.parse import parse_qs
 from uuid import uuid4
@@ -38,9 +38,13 @@ from core import db, db_fallback
 from core.models import AccountAttempt, AccountIdentity, AccountOwner, AccountSession, User
 from tests._helpers.api_headers import API_KEY_HEADERS
 
+if TYPE_CHECKING:
+    from httpx2 import Response
+
 START = "/api/v1/auth/apple/start"
 EXCHANGE = "/api/v1/auth/apple/exchange"
 ME = "/api/v1/account/me"
+ROOT = "/api/v1/account/profile"
 LOGOUT = "/api/v1/auth/logout"
 FLAG = "FEATURE_ACCOUNT_APPLE_SIGN_IN"
 DRAINED = "ACCOUNT_LEGACY_WORKERS_DRAINED"
@@ -144,7 +148,7 @@ def provider(monkeypatch: pytest.MonkeyPatch, signing_key: rsa.RSAPrivateKey) ->
     return provider
 
 
-def checked(response: httpx.Response, status: int = 200) -> dict[str, object]:
+def checked(response: Response, status: int = 200) -> dict[str, object]:
     assert response.status_code == status, response.status_code
     assert response.headers["cache-control"] == "no-store"
     if status == 204:
@@ -320,9 +324,9 @@ def test_replay_failure_and_binding_reassignment(
     checked(client.get(ME, headers=a), 401)
     checked(client.get(ME, headers=b))
     with db.get_session_factory().begin() as session:
-        binding = session.get(AccountIdentity, digest)
-        assert binding is not None
-        binding.user_id = owner_a
+        restored_binding = session.get(AccountIdentity, digest)
+        assert restored_binding is not None
+        restored_binding.user_id = owner_a
     checked(client.get(ME, headers=a), 401)
     checked(client.get(ME, headers=b))
 
@@ -606,7 +610,14 @@ def test_account_session_contract_and_authenticated_owner_pair() -> None:
         for contract in API_AUTHZ_CONTRACTS
         if contract.principal_source == PrincipalSource.ACCOUNT_SESSION
     ]
-    assert {contract.key for contract in owners} == {("GET", ME), ("POST", LOGOUT)}
+    assert {contract.key for contract in owners} == {
+        ("GET", ME),
+        ("POST", LOGOUT),
+        ("GET", ROOT),
+        ("POST", ROOT + "/preview"),
+        ("POST", ROOT + "/confirm"),
+        ("POST", ROOT + "/restrict"),
+    }
     assert all(c.ownership_policy == OwnershipPolicy.AUTHENTICATED_SUBJECT for c in owners)
 
 
@@ -771,14 +782,14 @@ def test_account_telemetry_never_previews_credentials_or_stores_artifacts(
     for span in spans:
         assert span["attributes"]["pp.full_capture"] is False
         assert span["attributes"]["pp.full_capture_requested"] is False
-    for value in (
+    for private_value in (
         "synthetic-value",
         "sensitive-code",
         "test-authorization-code",
         provider.response,
         credentials["Authorization"][7:],
     ):
-        assert value not in str(spans)
+        assert private_value not in str(spans)
 
 
 def test_expired_cleanup_is_bounded(

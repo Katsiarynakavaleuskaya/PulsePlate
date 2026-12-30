@@ -4938,6 +4938,31 @@ def _copy_contract_process_census(tmp_path: Path) -> None:
             copied.write_text("")
 
 
+def _assert_account_contract_target(groups: dict[str, tuple[str, ...]]) -> None:
+    # The workflow's associative array would hide repeated arguments.
+    assert groups["openapi_contract"].count("tests/test_account_auth.py") == 1
+
+
+@pytest.mark.parametrize("job_id", ["test-pr", "test-feature"])
+@pytest.mark.parametrize("mutation", ["missing", "commented", "duplicate"])
+def test_account_contract_requires_one_active_argument(job_id: str, mutation: str) -> None:
+    workflow = _load_ci_workflow()
+    step = _job_step_by_name(workflow, job_id=job_id, step_name="Contract and risk suites")
+    run = str(step["run"])
+    target = "tests/test_account_auth.py"
+    line = next(line for line in run.splitlines(keepends=True) if line.strip() == f"{target} \\")
+    assert run.count(line) == 1
+    run = run.replace(line, line * 2 if mutation == "duplicate" else "", 1)
+    if mutation == "commented":
+        header = "openapi_contract)\n"
+        assert run.count(header) == 1
+        run = run.replace(header, f"{header}  # {target}\n", 1)
+    step["run"] = run
+    groups = _contract_suite_targets_by_group(workflow, job_id=job_id)
+    with pytest.raises(AssertionError):
+        _assert_account_contract_target(groups)
+
+
 def test_contract_risk_suite_blocks_stay_in_sync_and_cover_required_targets() -> None:
     workflow = _load_ci_workflow()
     test_pr_groups = _contract_suite_targets_by_group(workflow, job_id="test-pr")
@@ -4970,6 +4995,7 @@ def test_contract_risk_suite_blocks_stay_in_sync_and_cover_required_targets() ->
         ("test-pr", test_pr_groups),
         ("test-feature", test_feature_groups),
     ):
+        _assert_account_contract_target(groups)
         for group, targets in groups.items():
             assert len(targets) == len(
                 set(targets)

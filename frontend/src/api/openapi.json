@@ -1841,6 +1841,54 @@
         "title": "CatalogInfoDTO",
         "type": "object"
       },
+      "CoachingGoal": {
+        "additionalProperties": false,
+        "properties": {
+          "code": {
+            "const": "meal_planning",
+            "title": "Code",
+            "type": "string"
+          },
+          "ends_before": {
+            "format": "date",
+            "title": "Ends Before",
+            "type": "string"
+          },
+          "starts_on": {
+            "format": "date",
+            "title": "Starts On",
+            "type": "string"
+          }
+        },
+        "required": [
+          "code",
+          "starts_on",
+          "ends_before"
+        ],
+        "title": "CoachingGoal",
+        "type": "object"
+      },
+      "ConfirmRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "operation_id": {
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$",
+            "title": "Operation Id",
+            "type": "string"
+          },
+          "preview_ref": {
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$",
+            "title": "Preview Ref",
+            "type": "string"
+          }
+        },
+        "required": [
+          "preview_ref",
+          "operation_id"
+        ],
+        "title": "ConfirmRequest",
+        "type": "object"
+      },
       "CurrencyDTO": {
         "description": "Currency codes for price enrichment.\n\nRU: Коды валют для обогащения цен. Поддерживаются основные региональные валюты.\nEN: Currency codes for price enrichment. Supports major regional currencies.",
         "enum": [
@@ -3006,6 +3054,45 @@
         "title": "FulfillmentMode",
         "type": "string"
       },
+      "GoalVersion": {
+        "additionalProperties": false,
+        "properties": {
+          "goal": {
+            "$ref": "#/components/schemas/CoachingGoal"
+          },
+          "permission": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/PlanningPermission"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "status": {
+            "enum": [
+              "active",
+              "paused",
+              "withdrawn"
+            ],
+            "title": "Status",
+            "type": "string"
+          },
+          "version_ref": {
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$",
+            "title": "Version Ref",
+            "type": "string"
+          }
+        },
+        "required": [
+          "version_ref",
+          "goal",
+          "status"
+        ],
+        "title": "GoalVersion",
+        "type": "object"
+      },
       "HTTPValidationError": {
         "properties": {
           "detail": {
@@ -3727,6 +3814,110 @@
           "adherence_score"
         ],
         "title": "NutrientGapsResponse",
+        "type": "object"
+      },
+      "NutritionProfile": {
+        "additionalProperties": false,
+        "description": "Adult Apple profile compatible with the current Plate daily request.",
+        "properties": {
+          "activity": {
+            "enum": [
+              "sedentary",
+              "light",
+              "moderate",
+              "active",
+              "very_active"
+            ],
+            "title": "Activity",
+            "type": "string"
+          },
+          "age": {
+            "maximum": 100.0,
+            "minimum": 18.0,
+            "title": "Age",
+            "type": "integer"
+          },
+          "age_observed_on": {
+            "format": "date",
+            "title": "Age Observed On",
+            "type": "string"
+          },
+          "diet_flags": {
+            "anyOf": [
+              {
+                "items": {
+                  "enum": [
+                    "VEG",
+                    "GF",
+                    "DAIRY_FREE",
+                    "LOW_COST",
+                    "HIGH_PROTEIN",
+                    "LOW_CARB",
+                    "MEDITERRANEAN",
+                    "VEGAN",
+                    "KETO",
+                    "PALEO"
+                  ],
+                  "type": "string"
+                },
+                "maxItems": 10,
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Diet Flags"
+          },
+          "goal": {
+            "enum": [
+              "loss",
+              "maintain",
+              "gain"
+            ],
+            "title": "Goal",
+            "type": "string"
+          },
+          "height_cm": {
+            "exclusiveMaximum": 250.0,
+            "exclusiveMinimum": 100.0,
+            "title": "Height Cm",
+            "type": "number"
+          },
+          "sex": {
+            "enum": [
+              "female",
+              "male"
+            ],
+            "title": "Sex",
+            "type": "string"
+          },
+          "units": {
+            "enum": [
+              "metric",
+              "imperial"
+            ],
+            "title": "Units",
+            "type": "string"
+          },
+          "weight_kg": {
+            "exclusiveMaximum": 300.0,
+            "exclusiveMinimum": 30.0,
+            "title": "Weight Kg",
+            "type": "number"
+          }
+        },
+        "required": [
+          "age",
+          "age_observed_on",
+          "sex",
+          "height_cm",
+          "weight_kg",
+          "activity",
+          "goal",
+          "units"
+        ],
+        "title": "NutritionProfile",
         "type": "object"
       },
       "NutritionSegmentData": {
@@ -4686,6 +4877,33 @@
         "title": "PaymentSource",
         "type": "string"
       },
+      "PlanningPermission": {
+        "additionalProperties": false,
+        "properties": {
+          "notice_version": {
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$",
+            "title": "Notice Version",
+            "type": "string"
+          },
+          "permission_ref": {
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$",
+            "title": "Permission Ref",
+            "type": "string"
+          },
+          "purpose": {
+            "const": "planning_prompts",
+            "title": "Purpose",
+            "type": "string"
+          }
+        },
+        "required": [
+          "permission_ref",
+          "notice_version",
+          "purpose"
+        ],
+        "title": "PlanningPermission",
+        "type": "object"
+      },
       "PlateRequest": {
         "description": "RU: Запрос на генерацию «Моей Тарелки». EN: Request to generate 'My Plate'.",
         "properties": {
@@ -4887,6 +5105,58 @@
         "title": "PlateResponse",
         "type": "object"
       },
+      "PreviewRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "base_revision": {
+            "maximum": 9.223372036854776e+18,
+            "minimum": 0.0,
+            "title": "Base Revision",
+            "type": "integer"
+          },
+          "grant": {
+            "anyOf": [
+              {
+                "const": "planning_prompts",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Grant"
+          },
+          "new_goal": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/CoachingGoal"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "profile": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ProfileEdit"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "resume": {
+            "title": "Resume",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "base_revision"
+        ],
+        "title": "PreviewRequest",
+        "type": "object"
+      },
       "ProWeekPlanRequest": {
         "description": "Request model for weekly meal plan generation.\n\nSupports two modes:\n- Mode A: Provide ready targets\n- Mode B: Quick profile (fallback)",
         "properties": {
@@ -5009,6 +5279,127 @@
           }
         },
         "title": "ProWeekPlanRequest",
+        "type": "object"
+      },
+      "ProfileConfirmation": {
+        "additionalProperties": false,
+        "description": "The receipt is historical. The state always reflects the latest owner snapshot.",
+        "properties": {
+          "accepted_revision": {
+            "maximum": 9.223372036854776e+18,
+            "minimum": 0.0,
+            "title": "Accepted Revision",
+            "type": "integer"
+          },
+          "current": {
+            "$ref": "#/components/schemas/ProfileState"
+          },
+          "operation_id": {
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$",
+            "title": "Operation Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "operation_id",
+          "accepted_revision",
+          "current"
+        ],
+        "title": "ProfileConfirmation",
+        "type": "object"
+      },
+      "ProfileEdit": {
+        "additionalProperties": false,
+        "description": "Patch semantics: only dietary preferences can be explicitly cleared.",
+        "properties": {
+          "activity": {
+            "enum": [
+              "sedentary",
+              "light",
+              "moderate",
+              "active",
+              "very_active"
+            ],
+            "title": "Activity",
+            "type": "string"
+          },
+          "age": {
+            "maximum": 100.0,
+            "minimum": 18.0,
+            "title": "Age",
+            "type": "integer"
+          },
+          "age_observed_on": {
+            "format": "date",
+            "title": "Age Observed On",
+            "type": "string"
+          },
+          "diet_flags": {
+            "anyOf": [
+              {
+                "items": {
+                  "enum": [
+                    "VEG",
+                    "GF",
+                    "DAIRY_FREE",
+                    "LOW_COST",
+                    "HIGH_PROTEIN",
+                    "LOW_CARB",
+                    "MEDITERRANEAN",
+                    "VEGAN",
+                    "KETO",
+                    "PALEO"
+                  ],
+                  "type": "string"
+                },
+                "maxItems": 10,
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Diet Flags"
+          },
+          "goal": {
+            "enum": [
+              "loss",
+              "maintain",
+              "gain"
+            ],
+            "title": "Goal",
+            "type": "string"
+          },
+          "height_cm": {
+            "exclusiveMaximum": 250.0,
+            "exclusiveMinimum": 100.0,
+            "title": "Height Cm",
+            "type": "number"
+          },
+          "sex": {
+            "enum": [
+              "female",
+              "male"
+            ],
+            "title": "Sex",
+            "type": "string"
+          },
+          "units": {
+            "enum": [
+              "metric",
+              "imperial"
+            ],
+            "title": "Units",
+            "type": "string"
+          },
+          "weight_kg": {
+            "exclusiveMaximum": 300.0,
+            "exclusiveMinimum": 30.0,
+            "title": "Weight Kg",
+            "type": "number"
+          }
+        },
+        "title": "ProfileEdit",
         "type": "object"
       },
       "ProfileInput": {
@@ -5152,6 +5543,151 @@
         "title": "ProfileInput",
         "type": "object"
       },
+      "ProfilePreview": {
+        "additionalProperties": false,
+        "properties": {
+          "base_revision": {
+            "maximum": 9.223372036854776e+18,
+            "minimum": 0.0,
+            "title": "Base Revision",
+            "type": "integer"
+          },
+          "expires_at": {
+            "format": "date-time",
+            "title": "Expires At",
+            "type": "string"
+          },
+          "grant": {
+            "anyOf": [
+              {
+                "const": "planning_prompts",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Grant"
+          },
+          "new_goal": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/CoachingGoal"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "notice_version": {
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$",
+            "title": "Notice Version",
+            "type": "string"
+          },
+          "preview_ref": {
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$",
+            "title": "Preview Ref",
+            "type": "string"
+          },
+          "prior_goal_version": {
+            "anyOf": [
+              {
+                "pattern": "^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Prior Goal Version"
+          },
+          "profile": {
+            "$ref": "#/components/schemas/NutritionProfile"
+          },
+          "resume": {
+            "title": "Resume",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "preview_ref",
+          "expires_at",
+          "base_revision",
+          "prior_goal_version",
+          "profile",
+          "new_goal",
+          "resume",
+          "grant",
+          "notice_version"
+        ],
+        "title": "ProfilePreview",
+        "type": "object"
+      },
+      "ProfileRead": {
+        "additionalProperties": false,
+        "properties": {
+          "state": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ProfileState"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "status": {
+            "enum": [
+              "empty",
+              "confirmed"
+            ],
+            "title": "Status",
+            "type": "string"
+          },
+          "writes_enabled": {
+            "title": "Writes Enabled",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "status",
+          "state",
+          "writes_enabled"
+        ],
+        "title": "ProfileRead",
+        "type": "object"
+      },
+      "ProfileState": {
+        "additionalProperties": false,
+        "properties": {
+          "coaching": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/GoalVersion"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "profile": {
+            "$ref": "#/components/schemas/NutritionProfile"
+          },
+          "revision": {
+            "exclusiveMinimum": 0.0,
+            "maximum": 9.223372036854776e+18,
+            "minimum": 0.0,
+            "title": "Revision",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "revision",
+          "profile"
+        ],
+        "title": "ProfileState",
+        "type": "object"
+      },
       "QuantityDTO-Input": {
         "description": "Quantity with value and unit (deterministic, no prices).",
         "properties": {
@@ -5271,6 +5807,50 @@
         ],
         "title": "ReconcileStatus",
         "type": "string"
+      },
+      "RestrictRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "action": {
+            "enum": [
+              "pause",
+              "withdraw",
+              "revoke_permission"
+            ],
+            "title": "Action",
+            "type": "string"
+          },
+          "base_revision": {
+            "maximum": 9.223372036854776e+18,
+            "minimum": 0.0,
+            "title": "Base Revision",
+            "type": "integer"
+          },
+          "goal_version_ref": {
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$",
+            "title": "Goal Version Ref",
+            "type": "string"
+          },
+          "permission_ref": {
+            "anyOf": [
+              {
+                "pattern": "^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Permission Ref"
+          }
+        },
+        "required": [
+          "base_revision",
+          "action",
+          "goal_version_ref"
+        ],
+        "title": "RestrictRequest",
+        "type": "object"
       },
       "RuByCurrency": {
         "description": "Currencies allowed in RU/BY manual payment flows.",
@@ -8182,6 +8762,237 @@
           }
         ],
         "summary": "Read Self",
+        "tags": [
+          "account"
+        ]
+      }
+    },
+    "/api/v1/account/profile": {
+      "get": {
+        "operationId": "read_profile_api_v1_account_profile_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProfileRead"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "description": "Invalid account credential"
+          },
+          "403": {
+            "description": "Account access disabled"
+          },
+          "422": {
+            "description": "Invalid account request"
+          },
+          "429": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RateLimitErrorResponse"
+                }
+              }
+            },
+            "description": "Rate limit exceeded"
+          },
+          "503": {
+            "description": "Account service unavailable"
+          }
+        },
+        "security": [
+          {
+            "AccountBearer": []
+          }
+        ],
+        "summary": "Read Profile",
+        "tags": [
+          "account"
+        ]
+      }
+    },
+    "/api/v1/account/profile/confirm": {
+      "post": {
+        "operationId": "confirm_profile_api_v1_account_profile_confirm_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ConfirmRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProfileConfirmation"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "description": "Invalid account credential"
+          },
+          "403": {
+            "description": "Account access disabled"
+          },
+          "409": {
+            "description": "Profile or reviewed operation changed"
+          },
+          "422": {
+            "description": "Invalid account request"
+          },
+          "429": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RateLimitErrorResponse"
+                }
+              }
+            },
+            "description": "Rate limit exceeded"
+          },
+          "503": {
+            "description": "Account service unavailable"
+          }
+        },
+        "security": [
+          {
+            "AccountBearer": []
+          }
+        ],
+        "summary": "Confirm Profile",
+        "tags": [
+          "account"
+        ]
+      }
+    },
+    "/api/v1/account/profile/preview": {
+      "post": {
+        "operationId": "preview_profile_api_v1_account_profile_preview_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PreviewRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProfilePreview"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "description": "Invalid account credential"
+          },
+          "403": {
+            "description": "Account access disabled"
+          },
+          "409": {
+            "description": "Profile or reviewed operation changed"
+          },
+          "422": {
+            "description": "Invalid account request"
+          },
+          "429": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RateLimitErrorResponse"
+                }
+              }
+            },
+            "description": "Rate limit exceeded"
+          },
+          "503": {
+            "description": "Account service unavailable"
+          }
+        },
+        "security": [
+          {
+            "AccountBearer": []
+          }
+        ],
+        "summary": "Preview Profile",
+        "tags": [
+          "account"
+        ]
+      }
+    },
+    "/api/v1/account/profile/restrict": {
+      "post": {
+        "operationId": "restrict_profile_api_v1_account_profile_restrict_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RestrictRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProfileState"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "description": "Invalid account credential"
+          },
+          "403": {
+            "description": "Account access disabled"
+          },
+          "409": {
+            "description": "Profile or reviewed operation changed"
+          },
+          "422": {
+            "description": "Invalid account request"
+          },
+          "429": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RateLimitErrorResponse"
+                }
+              }
+            },
+            "description": "Rate limit exceeded"
+          },
+          "503": {
+            "description": "Account service unavailable"
+          }
+        },
+        "security": [
+          {
+            "AccountBearer": []
+          }
+        ],
+        "summary": "Restrict Profile",
         "tags": [
           "account"
         ]

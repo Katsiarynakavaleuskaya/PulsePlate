@@ -16,6 +16,10 @@ EXPECTED_CLASSES = [
     "AccountAttempt",
     "AccountIdentity",
     "AccountOwner",
+    "AccountProfile",
+    "AccountProfileGoal",
+    "AccountProfilePreview",
+    "AccountProfileReceipt",
     "AccountSession",
     "AnalyzerStateModel",
     "ContextEntry",
@@ -39,6 +43,10 @@ EXPECTED_TABLES = [
     "account_attempts",
     "account_identities",
     "account_owners",
+    "account_profile_goals",
+    "account_profile_previews",
+    "account_profile_receipts",
+    "account_profiles",
     "account_sessions",
     "analyzer_state",
     "context",
@@ -184,6 +192,10 @@ def test_loader_registers_exact_packet_bound_universe_for_import_orders(
             core_models.AccountIdentity,
             core_models.AccountOwner,
             core_models.AccountSession,
+            core_models.AccountProfile,
+            core_models.AccountProfileGoal,
+            core_models.AccountProfilePreview,
+            core_models.AccountProfileReceipt,
             core_models.Recipe,
             core_models.Meal,
             core_models.FoodItem,
@@ -203,7 +215,7 @@ def test_loader_registers_exact_packet_bound_universe_for_import_orders(
         mappers = tuple(Base.registry.mappers)
         mapped_class_objects = {{mapper.class_ for mapper in mappers}}
         assert mapped_class_objects == expected_class_objects
-        assert len(mappers) == 20
+        assert len(mappers) == 24
         mapper_registry_identity = all(mapper.registry is Base.registry for mapper in mappers)
         mapper_metadata_identity = all(
             mapper.local_table.metadata is metadata for mapper in mappers
@@ -226,7 +238,7 @@ def test_loader_registers_exact_packet_bound_universe_for_import_orders(
     assert result == {
         "classes": EXPECTED_CLASSES,
         "exact_class_objects": True,
-        "mapper_count": 20,
+        "mapper_count": 24,
         "mapper_metadata_identity": True,
         "mapper_registry_identity": True,
         "metadata_identity": True,

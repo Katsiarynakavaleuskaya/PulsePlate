@@ -2,11 +2,13 @@
 
 import asyncio
 from collections.abc import Callable, Coroutine
+from decimal import Decimal, InvalidOperation
 import json
 import re
 from typing import Any
 
 from fastapi import APIRouter, Depends, Request, Response, Security
+from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from fastapi.routing import APIRoute
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
@@ -15,12 +17,22 @@ from slowapi.errors import RateLimitExceeded
 from sqlalchemy.exc import SQLAlchemyError
 
 from app.schemas.account import AccountAccess, AccountSelf, AppleChallenge, AppleExchange
+from app.schemas.account_profile import (
+    ConfirmRequest,
+    PreviewRequest,
+    ProfileConfirmation,
+    ProfilePreview,
+    ProfileRead,
+    ProfileState,
+    RestrictRequest,
+)
 from app.security import account_session as sessions
 from app.security.rate_limit import (
     RATE_LIMIT_429_RESPONSES,
     RATE_LIMIT_APPLE_VERIFY,
     limit_if_available,
 )
+from app.services import account_profile as profiles
 from app.services import apple_sign_in as apple
 
 _BEARER = HTTPBearer(auto_error=False, scheme_name="AccountBearer")
@@ -41,6 +53,8 @@ class AccountRoute(APIRoute):
 
         async def handle(request: Request) -> Response:
             try:
+                if self.body_field is not None:
+                    await _check_profile_body(request)
                 response = await handler(request)
             except apple.InvalidLogin:
                 return _error(401, "Invalid account credential")
@@ -53,7 +67,9 @@ class AccountRoute(APIRoute):
                 if exc.limit is not None:
                     denied.headers["Retry-After"] = str(exc.limit.limit.get_expiry())
                 return denied
-            except (ValidationError, ValueError, RecursionError):
+            except profiles.ProfileConflict:
+                return _error(409, "Profile conflict")
+            except (RequestValidationError, ValidationError, ValueError, RecursionError):
                 return _error(422, "Invalid account request")
             response.headers["Cache-Control"] = "no-store"
             return response
@@ -101,8 +117,8 @@ def require_session_token(
     return token
 
 
-async def _read_exchange(request: Request) -> AppleExchange:
-    """Cap bytes even without Content-Length and reject duplicate JSON keys."""
+async def _bounded_body(request: Request) -> bytes:
+    """Cap bytes even when Content-Length is absent."""
     if request.headers.get("content-type", "").split(";")[0].strip().lower() != "application/json":
         raise ValueError("expected JSON")
     body = bytearray()
@@ -110,6 +126,33 @@ async def _read_exchange(request: Request) -> AppleExchange:
         if len(body) + len(chunk) > _MAX_BODY:
             raise ValueError("oversized request")
         body.extend(chunk)
+    return bytes(body)
+
+
+def _exact_number(value: str) -> float:
+    number = float(value)
+    try:
+        if not Decimal(value).is_finite() or Decimal(value) != Decimal(str(number)):
+            raise ValueError("invalid JSON number")
+    except InvalidOperation:
+        raise ValueError("invalid JSON number") from None
+    return number
+
+
+async def _check_profile_body(request: Request) -> None:
+    body = await _bounded_body(request)
+    json.loads(
+        body.decode("utf-8"),
+        object_pairs_hook=apple.unique_object,
+        parse_constant=_exact_number,
+        parse_float=_exact_number,
+    )
+    # Starlette consumed the bounded stream. Replay exactly these bytes to FastAPI.
+    request._body = body
+
+
+async def _read_exchange(request: Request) -> AppleExchange:
+    body = await _bounded_body(request)
     fields = json.loads(body.decode("utf-8"), object_pairs_hook=apple.unique_object)
     payload: AppleExchange = AppleExchange.model_validate(fields)
     return payload
@@ -160,3 +203,40 @@ def read_self(request: Request, token: str = Depends(require_session_token)) -> 
 def logout(request: Request, token: str = Depends(require_session_token)) -> Response:
     sessions.logout(token)
     return Response(status_code=204)
+
+
+_PROFILE_CONFLICT: dict[int | str, dict[str, Any]] = {
+    409: {"description": "Profile or reviewed operation changed"}
+}
+
+
+@router.get("/account/profile", response_model=ProfileRead)
+@limit_if_available("60/minute")
+def read_profile(request: Request, token: str = Depends(require_session_token)) -> ProfileRead:
+    return profiles.read(token)
+
+
+@router.post("/account/profile/preview", response_model=ProfilePreview, responses=_PROFILE_CONFLICT)
+@limit_if_available("30/minute")
+def preview_profile(
+    request: Request, payload: PreviewRequest, token: str = Depends(require_session_token)
+) -> ProfilePreview:
+    return profiles.preview(token, payload)
+
+
+@router.post(
+    "/account/profile/confirm", response_model=ProfileConfirmation, responses=_PROFILE_CONFLICT
+)
+@limit_if_available("30/minute")
+def confirm_profile(
+    request: Request, payload: ConfirmRequest, token: str = Depends(require_session_token)
+) -> ProfileConfirmation:
+    return profiles.confirm(token, payload)
+
+
+@router.post("/account/profile/restrict", response_model=ProfileState, responses=_PROFILE_CONFLICT)
+@limit_if_available("30/minute")
+def restrict_profile(
+    request: Request, payload: RestrictRequest, token: str = Depends(require_session_token)
+) -> ProfileState:
+    return profiles.restrict(token, payload)
