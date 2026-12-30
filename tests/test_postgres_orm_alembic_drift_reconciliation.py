@@ -536,7 +536,11 @@ def test_drift_revision_requires_physical_ancestry(tmp_path: Path) -> None:
 
     assert _drift_revision(graph("linear", DRIFT_REVISION, None)).revision == DRIFT_REVISION
     dependency_only = graph("dependency", BASE_ALEMBIC_HEAD, DRIFT_REVISION)
-    assert dependency_only.get_heads(consider_depends_on=True) == ["future"]
+    future = dependency_only.get_revision("future")
+    assert future is not None and future.revision == "future"
+    assert future.down_revision == BASE_ALEMBIC_HEAD
+    assert future.dependencies == DRIFT_REVISION
+    assert set(dependency_only.get_heads()) == {DRIFT_REVISION, "future"}
     with pytest.raises(AssertionError, match="expected_single_physical_head"):
         _drift_revision(dependency_only)
 
