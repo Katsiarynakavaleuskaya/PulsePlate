@@ -903,7 +903,10 @@ final class AppNavigationShellTests: XCTestCase {
             XCTAssertEqual(settings["SUPPORTS_MACCATALYST"] as? String, "YES")
             XCTAssertEqual(settings["TARGETED_DEVICE_FAMILY"] as? String, "1,2")
             XCTAssertEqual(settings["CODE_SIGN_ENTITLEMENTS"] as? String, "PulsePlate/PulsePlate.entitlements")
-            XCTAssertEqual(settings["INFOPLIST_FILE[sdk=macosx*]"] as? String, "MacCatalyst/Info.plist")
+            XCTAssertEqual(
+                settings["INFOPLIST_FILE[sdk=macosx*]"] as? String,
+                name == "Debug" ? "MacCatalyst/Info-Debug.plist" : "MacCatalyst/Info.plist"
+            )
             let healthSetting = "INFOPLIST_KEY_\(healthUsageKey)"
             let mobilePurpose = try XCTUnwrap(settings[healthSetting] as? String)
             XCTAssertFalse(mobilePurpose.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
@@ -941,15 +944,27 @@ final class AppNavigationShellTests: XCTestCase {
         )
     }
 
+    func testCatalystDebugAddsOnlyTheLoopbackHTTPException() throws {
+        var expected = try propertyListDictionary(at: "ios/MacCatalyst/Info.plist")
+        XCTAssertEqual(
+            expected["NSAppTransportSecurity"] as? [String: Bool],
+            ["NSAllowsArbitraryLoads": false]
+        )
+        expected["NSAppTransportSecurity"] = [
+            "NSAllowsArbitraryLoads": false,
+            "NSExceptionDomains": [
+                "127.0.0.1": ["NSExceptionAllowsInsecureHTTPLoads": true]
+            ],
+        ] as [String: Any]
+        let debug = try propertyListDictionary(at: "ios/MacCatalyst/Info-Debug.plist")
+        XCTAssertEqual(debug as NSDictionary, expected as NSDictionary)
+    }
+
     func testCatalystBundleRequiresOnlySandboxAndOutboundNetwork() throws {
         let info = try propertyListDictionary(at: "ios/MacCatalyst/Info.plist")
         XCTAssertEqual(info["BASE_URL"] as? String, "$(MAC_CATALYST_BASE_URL)")
         XCTAssertEqual(info["CFBundleDisplayName"] as? String, "PulsePlate")
         XCTAssertFalse(info.keys.contains { $0.hasPrefix("NSHealth") })
-        XCTAssertEqual(
-            info["NSAppTransportSecurity"] as? [String: Bool],
-            ["NSAllowsArbitraryLoads": false]
-        )
         let entitlements = try propertyListDictionary(at: "ios/MacCatalyst/PulsePlate.entitlements")
         XCTAssertEqual(entitlements as? [String: Bool], [
             "com.apple.security.app-sandbox": true,

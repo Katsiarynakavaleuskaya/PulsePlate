@@ -480,7 +480,7 @@
 				ENABLE_PREVIEWS = YES;
 				GENERATE_INFOPLIST_FILE = NO;
 				INFOPLIST_FILE = "PulsePlate/Info-Debug.plist";
-				"INFOPLIST_FILE[sdk=macosx*]" = MacCatalyst/Info.plist;
+				"INFOPLIST_FILE[sdk=macosx*]" = "MacCatalyst/Info-Debug.plist";
 				"MAC_CATALYST_BASE_URL[sdk=macosx*]" = "http://127.0.0.1:8000";
 				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.healthcare-fitness";
 				INFOPLIST_KEY_NSHealthShareUsageDescription = "We use your nutrition and weight data from Health to calculate your diet according to your goals and show progress.";
