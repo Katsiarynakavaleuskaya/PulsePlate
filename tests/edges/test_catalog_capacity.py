@@ -200,6 +200,29 @@ def test_full_auto_binding() -> None:
     assert (summary.records, summary.links) == (9894, 47979)
 
 
+# Frozen separately from the generator after independent aggregate verification.
+# Public synthetic G2 manifest SHA-256 hashes from metrics.json in Drive archive
+# 1scdXlv2ZStKWKCulUXTgeWWb16aGKUWe.
+_APPROVED = {
+    (
+        1,
+        256,
+    ): "16814fd30bb9191ee601e85e8ed1d95c582555d7f2b077529941530f3776bb2a",  # pragma: allowlist secret
+    (
+        5,
+        256,
+    ): "32bd896422f3991e641f8e63745dec95f2f327cd1534943898a6a5fafd805e4e",  # pragma: allowlist secret
+    (
+        10,
+        256,
+    ): "4843fab27e8f5b66386ed7e8bf18c7129186c1f38c39cbbc8a6fdea9b53422d0",  # pragma: allowlist secret
+    (
+        5,
+        128,
+    ): "71ce541c00885d0442708d7f13df939556be28609af4dd8824d94d9934f2343d",  # pragma: allowlist secret
+}
+
+
 def capacity(scale: int, tmp_path: Path) -> None:
     require_feature("foodpg01_socket")
     started = time.monotonic()
@@ -207,7 +230,8 @@ def capacity(scale: int, tmp_path: Path) -> None:
     limit = 128 if os.getenv("FOODPG02D_HALF") == "1" else 256
     manifest = v2.describe(generate(scale), REGISTRY, limit=limit)
     assert (manifest.records, manifest.links) == (9894 * scale, 47979 * scale)
-    permit = v2.Permit(operation="isolated.synthetic.v2", manifest_sha256=manifest.digest)
+    permit = v2.Permit(operation="isolated.synthetic.v2", manifest_sha256=_APPROVED[scale, limit])
+    permit.admit(manifest)
     if restored:
         with store.session(store._OWNER) as conn:
             schema = store._identity(conn)
@@ -323,3 +347,27 @@ def test_scale_5x(tmp_path: Path) -> None:
 @pytest.mark.integration
 def test_stress_10x(tmp_path: Path) -> None:
     capacity(10, tmp_path)
+
+
+def test_changed_manifest_stops_before_install(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    monkeypatch.setenv("FOODPG01_TEST", "1")
+    monkeypatch.delenv("FOODPG02D_RESTORED", raising=False)
+    monkeypatch.delenv("FOODPG02D_HALF", raising=False)
+    monkeypatch.setattr(store, "install", lambda: pytest.fail("install before approval"))
+    # Preserve all graph counts and vary only one portion's untrusted bytes.
+    generate_original = generate
+
+    def changed(scale: int) -> Iterator[v2.Row]:
+        altered = False
+        for row in generate_original(scale):
+            if not altered and isinstance(row, v2.Portion):
+                row = row.model_copy(update={"name": "changed"})
+                altered = True
+            yield row
+
+    monkeypatch.setattr(f"{__name__}.generate", changed)
+    with pytest.raises(ValueError, match="unapproved_release"):
+        capacity(1, tmp_path)
