@@ -27,15 +27,25 @@ from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.asymmetric import padding, rsa
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
+from pydantic import ValidationError
 from sqlalchemy import create_engine, func, select, text
 from sqlalchemy.exc import IntegrityError, OperationalError
 from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import NullPool
 
+from app.schemas.user_coaching_state import AccountPlanningGoal
 from app.security import account_session as auth
 from app.services import apple_sign_in as apple
+from app.services.coaching_state_builder import build_account_planning_context
 from core import db, db_fallback
-from core.models import AccountAttempt, AccountIdentity, AccountOwner, AccountSession, User
+from core.models import (
+    AccountAttempt,
+    AccountIdentity,
+    AccountOwner,
+    AccountProfileGoal,
+    AccountSession,
+    User,
+)
 from tests._helpers.api_headers import API_KEY_HEADERS
 
 if TYPE_CHECKING:
@@ -258,6 +268,89 @@ def test_separate_sessions_owners_and_legacy_isolation(
     )
     if any(value in caplog.text for value in protected):
         pytest.fail("Account credential found in captured logs", pytrace=False)
+
+
+@pytest.fixture
+def confirmed_planning_session(
+    isolated_test_client: TestClient, provider: Provider, monkeypatch: pytest.MonkeyPatch
+) -> tuple[dict[str, str], str, dict[str, str]]:
+    """Confirm over HTTP on one device and read through another Apple session."""
+    monkeypatch.setenv("FEATURE_ACCOUNT_PROFILE", "true")
+    client = isolated_test_client
+    first = login(client, provider)
+    reader = login(client, provider)["Authorization"].removeprefix("Bearer ")
+    proposal = {
+        "base_revision": 0,
+        "profile": {
+            "sex": "female",
+            "age": 39,
+            "age_observed_on": "2020-01-01",
+            "height_cm": 166.5,
+            "weight_kg": 81.9,
+            "units": "metric",
+            "activity": "moderate",
+            "goal": "maintain",
+        },
+        "new_goal": {
+            "code": "meal_planning",
+            "starts_on": "2020-01-01",
+            "ends_before": "2099-01-01",
+        },
+        "grant": "planning_prompts",
+    }
+    preview = checked(client.post(ROOT + "/preview", headers=first, json=proposal))
+    assert build_account_planning_context(token=reader).model_dump() == {"reason": "no_goal"}
+    operation = {"operation_id": uuid4().hex, "preview_ref": string_field(preview, "preview_ref")}
+    checked(client.post(ROOT + "/confirm", headers=first, json=operation))
+    return first, reader, operation
+
+
+@pytest.mark.parametrize(
+    ("action", "reason"), (("pause", "paused"), ("revoke_permission", "no_permission"))
+)
+def test_planning_consent_is_rechecked_across_apple_sessions(
+    isolated_test_client: TestClient,
+    confirmed_planning_session: tuple[dict[str, str], str, dict[str, str]],
+    monkeypatch: pytest.MonkeyPatch,
+    action: str,
+    reason: str,
+) -> None:
+    first, reader, operation = confirmed_planning_session
+    active = build_account_planning_context(token=reader)
+    assert isinstance(active, AccountPlanningGoal)
+    assert active.revision == 1 and active.purpose == "planning_prompts"
+    with pytest.raises(ValidationError, match="active goal and valid period"):
+        AccountPlanningGoal.model_validate({**active.model_dump(), "ends_before": active.starts_on})
+
+    restriction = {
+        "base_revision": active.revision,
+        "action": action,
+        "goal_version_ref": active.goal.goal_version_ref,
+    }
+    if action == "revoke_permission":
+        restriction["permission_ref"] = active.permission_ref
+    client = isolated_test_client
+    changed = checked(client.post(ROOT + "/restrict", headers=first, json=restriction))
+    assert changed["revision"] == 2
+    checked(client.post(ROOT + "/confirm", headers=first, json=operation))
+    assert build_account_planning_context(token=reader).model_dump() == {"reason": reason}
+    monkeypatch.setenv("FEATURE_ACCOUNT_PROFILE", "false")
+    assert build_account_planning_context(token=reader).model_dump() == {"reason": "disabled"}
+
+
+@pytest.mark.parametrize("broken", ("grant_timestamp", "goal_reference"))
+def test_planning_session_rejects_inconsistent_authority(
+    confirmed_planning_session: tuple[dict[str, str], str, dict[str, str]], broken: str
+) -> None:
+    _, reader, _ = confirmed_planning_session
+    with db.get_session_factory().begin() as session:
+        goal = session.scalars(select(AccountProfileGoal)).one()
+        if broken == "grant_timestamp":
+            goal.granted_at = None
+        else:
+            goal.goal_ref = "invalid reference"
+    with pytest.raises(auth.AccountUnavailable):
+        build_account_planning_context(token=reader)
 
 
 def test_free_bmi_and_account_access_do_not_grant_paid_authority(
