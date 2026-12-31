@@ -157,10 +157,10 @@
 
 **Xcode selection:**
 
-- Preferred exact alias: Xcode 27.2 (`/Applications/Xcode_27.2.0.app`)
-- Alternate exact alias: `/Applications/Xcode_27.2.app`
-- Final fallback: `/Applications/Xcode.app`, only if `xcodebuild -version` resolves to Xcode 27.2
-- CI fails if Xcode, Swift 6.4, iOS 27.2 SDK, or simulator runtime is absent (see `.github/workflows/ci.yml` `select-xcode` step).
+- Preferred exact alias: Xcode 27.3 (`/Applications/Xcode_27.3.0.app`)
+- Alternate exact alias: `/Applications/Xcode_27.3.app`
+- Final fallback: `/Applications/Xcode.app`, only if `xcodebuild -version` resolves to Xcode 27.3
+- CI fails if Xcode, Swift 6.4, iOS 27.3 SDK, or simulator runtime is absent (see `.github/workflows/ci.yml` `select-xcode` step).
 - `PulsePlate`, `PulsePlateTests`, and `PulsePlateUITests` enable Swift
   `SWIFT_TREAT_WARNINGS_AS_ERRORS` in Debug and Release. This does not classify
   Xcode build-tool messages such as AppIntents metadata extraction.
@@ -168,7 +168,7 @@
 **Simulator (CI):**
 
 - **Auto-selected** from available simulators in the requested family at runtime (no hard-coded device)
-- **Runtime policy:** require the exact available iOS 27.2 simulator; no older-runtime fallback
+- **Runtime policy:** require the exact available iOS 27.3 simulator; no older-runtime fallback
 - **Device preference:** the iPhone row prefers `iPhone 18 Pro Max` → `iPhone 18 Pro` → `iPhone 17e` → `iPhone 17`; the iPad row prefers known iPad models. Missing preferred models fall back to the same family in deterministic order.
 - **Family proof:** `deviceTypeIdentifier` joins the `simctl` device type inventory, where
   `productFamily` must match the matrix row. A missing family fails its row.
@@ -230,14 +230,14 @@ orders and inventories. CI output and Step Summary show family, runtime, UDID an
 - **UI tests** — remain a separate CI lane:
   - `PulsePlateUITests` stays excluded from the unit command via
     `-skip-testing:PulsePlateUITests`.
-  - `ios-ui-smoke` owns its explicit UI launch test and does not consume the unit selector.
+  - `ios-ui-smoke` owns the launch and account profile UI tests and does not consume the unit selector.
 - `PlateViewTests` is part of `PulsePlateTests` and therefore participates in the full-target unit
   signal; its locale-sensitive assertions must use the current localization contract.
 
 **Destination policy (CI):**
 
 - CI **auto-selects** destination from available simulators in each row's family
-- Requires **iOS 27.2 runtime**; missing runtime fails the job
+- Requires **iOS 27.3 runtime**; an absent runtime after provisioning fails the job
 - Preferred device ordering is family-specific and never changes the requested family
 - **Hard rule:** never pin a simulator that may not exist; CI must discover availability first
 - Never uses `OS=latest` for named devices (to avoid nondeterministic runtime resolution)
@@ -257,8 +257,8 @@ orders and inventories. CI output and Step Summary show family, runtime, UDID an
 
 **Recommended before pushing an iOS PR:**
 
-- Run `make ios-test IOS_DESTINATION="platform=iOS Simulator,id=<iOS-27.2-UDID>"` locally
-  on an available iOS 27.2 simulator (xcodebuild test)
+- Run `make ios-test IOS_DESTINATION="platform=iOS Simulator,id=<iOS-27.3-UDID>"` locally
+  on an available iOS 27.3 simulator (xcodebuild test)
 - This runs all unit tests including guard tests
 - Catches issues before CI
 
@@ -285,7 +285,7 @@ orders and inventories. CI output and Step Summary show family, runtime, UDID an
   - iPhone preference order is `iPhone 18 Pro Max` → `iPhone 18 Pro` → `iPhone 17e` → `iPhone 17`.
   - iPad preference order and fallback remain within iPad models. `productFamily` from
     `simctl list devicetypes -j` is the sole family recognizer.
-  - Requires iOS 27.2 runtime (no older-runtime fallback)
+  - Requires iOS 27.3 runtime (no older-runtime fallback)
   - **Never uses `OS=latest`** (guard fails job if `latest` detected)
 - Both use `-project PulsePlate.xcodeproj` (canonical: app scheme tests = project-based)
 - By default both use `-only-testing:PulsePlateTests` with
@@ -301,12 +301,17 @@ orders and inventories. CI output and Step Summary show family, runtime, UDID an
 
 **Device selection (hard rule):**
 
+- CI passes `--provision` to the selector. If the exact runtime is absent, download it once
+  and verify registration. Create at most one missing simulator per required family and
+  check its UDID and device type. Snapshot jobs also require supported screenshot models.
+  The selector never installs or creates devices by default.
+
 - Preferred models only affect order within the requested family. If none is present,
   select any available device of the same `productFamily`, sorted by name and UDID.
-- If that family, the exact iOS 27.2 runtime, a known device type, or a valid UDID
+- If that family, the exact iOS 27.3 runtime, a known device type, or a valid UDID
   is unavailable, fail the row. Never use device-name prefixes or cross-family fallback.
 - Runtime selection reads only the literal
-  `com.apple.CoreSimulator.SimRuntime.iOS-27-2` entry in the string-keyed devices
+  `com.apple.CoreSimulator.SimRuntime.iOS-27-3` entry in the string-keyed devices
   map. Unselected runtime keys and values have no effect on selection. Validate
   every available device in that entry and the complete device-type inventory.
 - Output must include: `family`, `ios_runtime_id`, `device_name`, `udid`, and `destination`.
@@ -334,11 +339,11 @@ orders and inventories. CI output and Step Summary show family, runtime, UDID an
 
 **UI matrix job budget:**
 
-- The existing `ios-ui-smoke` job has a 45-minute enclosing limit for both families.
+- The existing `ios-ui-smoke` job has a 60-minute default enclosing limit for both families.
 - Sequential caps are seven minutes for iPad UI boot (five for iPhone),
   15 minutes for UI Debug build and 15 minutes for UI execution. The iPad
   37-minute sum leaves eight minutes of nominal setup/diagnostic headroom
-  within the unchanged 45-minute job; iPhone retains its 35-minute sum.
+  after reserving 15 minutes for provisioning. The iPhone test phases total 35 minutes.
 - Preserve the separate phase timeouts and current-head terminal UI test evidence.
 
 **System services warmup:**
@@ -361,11 +366,11 @@ orders and inventories. CI output and Step Summary show family, runtime, UDID an
   start message, subprocess timeout, and expiry message.
 - `xcodebuild test-without-building` **must** be wrapped in timeout (15 minutes)
 - The `ios-tests` job budget must use
-  `${{ fromJSON(vars.IOS_TESTS_JOB_TIMEOUT_MINUTES || '60') }}`; repository vars may override the
-  60-minute fallback.
+  `${{ fromJSON(vars.IOS_TESTS_JOB_TIMEOUT_MINUTES || '75') }}`; repository vars may override the
+  75-minute fallback.
 - Explicit caps total 40 minutes: simulator boot `5m` + Debug build `10m` + complete unit run
-  `15m` + Release build `10m`. The 60-minute fallback leaves nominal 20-minute setup/diagnostic
-  headroom; that headroom is neither guaranteed nor an SLA.
+  `15m` + Release build `10m`. The 75-minute fallback reserves 15 minutes for provisioning
+  and 20 minutes for other setup and diagnostics.
 - Implementation: Python `subprocess.run(timeout=...)` (macOS doesn't have `timeout` by default)
 - If a child times out, its error message identifies the phase and its limit.
 
