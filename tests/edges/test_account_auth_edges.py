@@ -33,6 +33,7 @@ from sqlalchemy.exc import IntegrityError, OperationalError
 from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import NullPool
 
+from app.schemas.account_profile import ProfileConfirmation
 from app.schemas.user_coaching_state import AccountPlanningGoal
 from app.security import account_session as auth
 from app.services import apple_sign_in as apple
@@ -301,7 +302,19 @@ def confirmed_planning_session(
     preview = checked(client.post(ROOT + "/preview", headers=first, json=proposal))
     assert build_account_planning_context(token=reader).model_dump() == {"reason": "no_goal"}
     operation = {"operation_id": uuid4().hex, "preview_ref": string_field(preview, "preview_ref")}
-    checked(client.post(ROOT + "/confirm", headers=first, json=operation))
+    result = checked(client.post(ROOT + "/confirm", headers=first, json=operation))
+    confirmed = ProfileConfirmation.model_validate(result)
+    coaching = confirmed.current.coaching
+    assert coaching is not None and coaching.permission is not None
+    active = build_account_planning_context(token=reader)
+    assert isinstance(active, AccountPlanningGoal)
+    assert active.revision == confirmed.accepted_revision == confirmed.current.revision == 1
+    assert active.goal.goal_version_ref == coaching.version_ref
+    assert active.permission_ref == coaching.permission.permission_ref
+    assert active.purpose == coaching.permission.purpose == "planning_prompts"
+    assert active.notice_version == coaching.permission.notice_version
+    assert active.starts_on == coaching.goal.starts_on
+    assert active.ends_before == coaching.goal.ends_before
     return first, reader, operation
 
 
