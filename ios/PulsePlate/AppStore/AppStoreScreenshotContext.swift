@@ -36,9 +36,13 @@ enum AppStoreScreenshotContext {
     nonisolated private static let enabledEnvironmentKey = "APPSTORE_SCREENSHOT_MODE"
 
     nonisolated static var isEnabled: Bool {
+        #if targetEnvironment(macCatalyst)
+        return false
+        #else
         let processInfo = ProcessInfo.processInfo
         return processInfo.arguments.contains(enabledArgument)
             || processInfo.environment[enabledEnvironmentKey] == "1"
+        #endif
     }
 
     static var currentScenario: AppStoreScreenshotScenario? {

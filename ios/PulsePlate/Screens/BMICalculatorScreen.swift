@@ -8,8 +8,20 @@ struct BMICalculatorScreen: View {
     @State private var heightCm = "175"
     @State private var age = "30"
     @State private var gender: String? = nil
-    @State private var lang: String? = "en"
-    @State private var validationMessage: String? = nil
+    @ObservedObject private var localization = LocalizationManager.shared
+    @State private var selectedLanguage: String?
+    @State private var validationKey: String?
+
+    static func defaultResultLanguage(for appLanguage: String) -> String {
+        switch appLanguage {
+        case "en", "ru", "es": return appLanguage
+        default: return "en"
+        }
+    }
+
+    private var resultLanguage: String {
+        selectedLanguage ?? Self.defaultResultLanguage(for: localization.currentLanguage)
+    }
 
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
@@ -20,29 +32,25 @@ struct BMICalculatorScreen: View {
                 inputRegion
                 calculateAction
 
-                if let validationMessage {
-                    PPCaption(validationMessage, color: .error, strong: true)
-                }
-
-                if let err = vm.error {
+                if let validationKey {
+                    PPCaption(localization.localized(validationKey), color: .error, strong: true)
+                } else if let err = vm.error {
                     ValidationErrorsView(error: err)
-                }
-
-                if let res = vm.result {
-                    GroupBox("Result") {
+                } else if let res = vm.result {
+                    GroupBox(localization.localized("bmi.result.title")) {
                         VStack(alignment: .leading, spacing: PPDesignTokens.Spacing.small) {
-                            Text("BMI: \(res.bmi, specifier: "%.2f")")
+                            Text("\(localization.localized("BMI")): \(res.bmi, specifier: "%.2f")")
                             if let category = res.category {
-                                Text("Category: \(category)")
+                                Text("\(localization.localized("bmi.result.category")): \(category)")
                             }
-                            Text("Group: \(res.groupDisplay)")
+                            Text("\(localization.localized("bmi.result.group")): \(res.groupDisplay)")
                             Text(res.interpretation)
 
                             if let vis = res.visualization {
                                 if let kind = vis.kind {
-                                    Text("Visualization: \(kind)")
+                                    Text("\(localization.localized("bmi.result.visualization")): \(kind)")
                                 }
-                                Text("Ranges: \(vis.ranges.count)")
+                                Text("\(localization.localized("bmi.result.ranges")): \(vis.ranges.count)")
                             }
 
                             if let hook = res.softPaywall {
@@ -102,31 +110,31 @@ struct BMICalculatorScreen: View {
     }
 
     private var inputGroup: some View {
-        GroupBox("Input") {
+        GroupBox(localization.localized("bmi.input.title")) {
             VStack(alignment: .leading, spacing: PPDesignTokens.Spacing.small) {
-                TextField("Weight (kg)", text: $weightKg)
+                TextField(localization.localized("pro.profile.weight_kg"), text: $weightKg)
                     .keyboardType(.decimalPad)
-                TextField("Height (cm)", text: $heightCm)
+                TextField(localization.localized("pro.profile.height_cm"), text: $heightCm)
                     .keyboardType(.decimalPad)
-                TextField("Age", text: $age)
+                TextField(localization.localized("pro.profile.age_years"), text: $age)
                     .keyboardType(.numberPad)
 
-                Picker("Gender", selection: Binding(
+                Picker(localization.localized("pro.profile.sex"), selection: Binding(
                     get: { gender ?? "" },
                     set: { gender = $0.isEmpty ? nil : $0 }
                 )) {
-                    Text("—").tag("")
-                    Text("female").tag("female")
-                    Text("male").tag("male")
+                    Text(localization.localized("bmi.input.unspecified")).tag("")
+                    Text(localization.localized("sex.female")).tag("female")
+                    Text(localization.localized("sex.male")).tag("male")
                 }
 
-                Picker("Lang", selection: Binding(
-                    get: { lang ?? "" },
-                    set: { lang = $0.isEmpty ? nil : $0 }
+                Picker(localization.localized("bmi.input.result_language"), selection: Binding(
+                    get: { resultLanguage },
+                    set: { selectedLanguage = $0 }
                 )) {
-                    Text("en").tag("en")
-                    Text("ru").tag("ru")
-                    Text("es").tag("es")
+                    Text(localization.localized("language_name_en")).tag("en")
+                    Text(localization.localized("language_name_ru")).tag("ru")
+                    Text(localization.localized("language_name_es")).tag("es")
                 }
             }
         }
@@ -158,9 +166,7 @@ struct BMICalculatorScreen: View {
                 .accessibilityHidden(true)
 
             PPButton(
-                vm.isLoading
-                    ? NSLocalizedString("bmi.calculate.loading", comment: "")
-                    : NSLocalizedString("bmi.calculate.cta", comment: ""),
+                localization.localized(vm.isLoading ? "bmi.calculate.loading" : "bmi.calculate.cta"),
                 variant: .primary,
                 size: .lg,
                 fullWidth: true,
@@ -187,14 +193,14 @@ struct BMICalculatorScreen: View {
     }
 
     private func onCalculate() async {
-        validationMessage = nil
+        validationKey = nil
 
         guard
             let w = parseDouble(weightKg),
             let h = parseDouble(heightCm),
             let a = Int(age)
         else {
-            validationMessage = "Invalid input. Please check weight, height, and age."
+            validationKey = "bmi.validation.invalid_input"
             return
         }
 
@@ -206,7 +212,7 @@ struct BMICalculatorScreen: View {
             pregnant: nil,
             athlete: nil,
             waistCm: nil,
-            lang: lang
+            lang: resultLanguage
         )
 
         await vm.calculateBMI(request: req)

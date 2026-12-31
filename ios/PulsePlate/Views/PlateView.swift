@@ -64,6 +64,7 @@ struct MealEntryView: View {
 }
 
 struct NutritionDetailsView: View {
+    @ObservedObject private var localization = LocalizationManager.shared
     let segments: [NutritionSegment]
     let progress: Double
 
@@ -73,11 +74,11 @@ struct NutritionDetailsView: View {
 
     var body: some View {
         List {
-            Section("Overall") {
-                Text("Completion: \(Int((clampedProgress * 100).rounded()))%")
+            Section(localization.localized("plate.details.overall")) {
+                Text("\(localization.localized("progress.chart.completion")): \(Int((clampedProgress * 100).rounded()))%")
             }
 
-            Section("Segments") {
+            Section(localization.localized("plate.details.segments")) {
                 ForEach(segments.indices, id: \.self) { index in
                     let segment = segments[index]
                     VStack(alignment: .leading, spacing: 6) {
@@ -85,7 +86,8 @@ struct NutritionDetailsView: View {
                             .font(.headline)
                         Text(
                             String(
-                                format: "%.1f / %.1f servings",
+                                format: localization.localized("plate.details.servings_format"),
+                                locale: Locale(identifier: localization.currentLanguage),
                                 segment.currentValue,
                                 segment.targetValue
                             )
@@ -96,7 +98,7 @@ struct NutritionDetailsView: View {
                 }
             }
         }
-        .navigationTitle("Nutrition Details")
+        .navigationTitle(localization.localized("plate.details.title"))
         .navigationBarTitleDisplayMode(.inline)
     }
 }
@@ -116,11 +118,17 @@ struct PlateViewPP: View {
     AppStoreScreenshotContext.isEnabled
   }
 
-  private var segments: [NutritionSegment] {
-    guard let nutritionData = nutritionService.nutritionData else {
-      return []
-    }
+  // A refresh or failure can leave the previous response in the service.
+  static func currentData(from service: NutritionService) -> NutritionData? {
+    guard !service.isLoading, service.issue == nil else { return nil }
+    return service.nutritionData
+  }
 
+  private var currentData: NutritionData? {
+    Self.currentData(from: nutritionService)
+  }
+
+  private func segments(for nutritionData: NutritionData) -> [NutritionSegment] {
     var runningAngle: Double = 0
 
     return nutritionData.segments.map { segmentData in
@@ -142,10 +150,6 @@ struct PlateViewPP: View {
     }
   }
 
-  private var progress: Double {
-    nutritionService.nutritionData?.totalProgress ?? 0.0
-  }
-
   private func localized(_ key: String) -> String {
     localization.localized(key)
   }
@@ -155,12 +159,14 @@ struct PlateViewPP: View {
     case .mealEntry:
       showMealEntry = true
     case .nutritionDetails:
+      guard currentData != nil else { return }
       showNutritionDetails = true
     }
   }
 
-  private var plateSegmentsView: some View {
+  private func plateSegmentsView(_ segments: [NutritionSegment]) -> some View {
     let content = PlateSegments(segments: segments) { index in
+      guard currentData != nil else { return }
       withAnimation(.spring(response: 0.6, dampingFraction: 0.8)) {
         selectedSegment = selectedSegment == index ? nil : index
       }
@@ -176,7 +182,7 @@ struct PlateViewPP: View {
     return AnyView(content.slideIn(isActive: !nutritionService.isLoading, delay: 0.2))
   }
 
-  private var plateRingView: some View {
+  private func plateRingView(progress: Double) -> some View {
     let content = PlateRing(progress: progress)
       .environment(\.locale, Locale(identifier: localization.currentLanguage))
 
@@ -241,19 +247,16 @@ struct PlateViewPP: View {
                 showProSetup = true
               }
             }
-          } else {
-          // Interactive Plate Segments with animations
-          VStack(spacing: PPDesignTokens.Spacing.large) {
-            plateSegmentsView
+          } else if let data = currentData {
+            let visibleSegments = segments(for: data)
+            VStack(spacing: PPDesignTokens.Spacing.large) {
+              plateSegmentsView(visibleSegments)
+              plateRingView(progress: data.totalProgress)
+            }
+            .padding()
 
-            // Overall progress ring with shimmer effect
-            plateRingView
-          }
-          .padding()
-
-            // Selected segment details with animation
-            if let selected = selectedSegment, selected < segments.count {
-              segmentDetailView(segments[selected])
+            if let selected = selectedSegment, visibleSegments.indices.contains(selected) {
+              segmentDetailView(visibleSegments[selected])
             }
           }
         }
@@ -268,7 +271,15 @@ struct PlateViewPP: View {
         MealEntryView()
       }
       .navigationDestination(isPresented: $showNutritionDetails) {
-        NutritionDetailsView(segments: segments, progress: progress)
+        if let data = currentData {
+          NutritionDetailsView(segments: segments(for: data), progress: data.totalProgress)
+        }
+      }
+      .onChange(of: currentData == nil) {
+        if currentData == nil {
+          selectedSegment = nil
+          showNutritionDetails = false
+        }
       }
       .navigationDestination(isPresented: $showProfile) {
         ProfileView()
@@ -286,12 +297,16 @@ struct PlateViewPP: View {
             PPButton(localized("plate.preview.add_meal"), variant: .secondary, fullWidth: true) {
               handlePrimaryCTA(.addMeal)
             }
+            .accessibilityLabel(Text(localized("plate.preview.add_meal")))
             .accessibilityIdentifier("appstore.plate.add_meal")
 
-            PPButton(localized("plate.preview.view_details"), variant: .primary, fullWidth: true) {
-              handlePrimaryCTA(.viewDetails)
+            if currentData != nil {
+              PPButton(localized("plate.preview.view_details"), variant: .primary, fullWidth: true) {
+                handlePrimaryCTA(.viewDetails)
+              }
+              .accessibilityLabel(Text(localized("plate.preview.view_details")))
+              .accessibilityIdentifier("appstore.plate.view_details")
             }
-            .accessibilityIdentifier("appstore.plate.view_details")
           }
           .padding(.horizontal)
         }
@@ -301,7 +316,6 @@ struct PlateViewPP: View {
         .padding(.horizontal)
         .padding(.bottom, PPDesignTokens.Spacing.small)
       }
-      .accessibilityLabel("Plate Screen")
       .onAppear {
         if isAppStoreScreenshotMode {
           nutritionService.loadMockData()

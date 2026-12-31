@@ -35,7 +35,19 @@ struct DailyNutritionTotals: Identifiable {
 }
 
 final class HealthKitManager: ObservableObject {
-    private let healthStore = HKHealthStore()
+    private let healthStore: HKHealthStore?
+    var isAvailable: Bool { healthStore != nil }
+
+    init(
+        isHealthDataAvailable: () -> Bool = { HKHealthStore.isHealthDataAvailable() },
+        makeStore: () -> HKHealthStore? = { HKHealthStore() }
+    ) {
+        #if targetEnvironment(macCatalyst)
+        healthStore = nil
+        #else
+        healthStore = isHealthDataAvailable() ? makeStore() : nil
+        #endif
+    }
 
     @Published var isAuthorized = false
     @Published var error: Error?
@@ -43,7 +55,7 @@ final class HealthKitManager: ObservableObject {
     // MARK: - Auth
 
     func requestAuthorization() {
-        guard HKHealthStore.isHealthDataAvailable() else {
+        guard let healthStore else {
             error = HealthKitError.notAvailable
             return
         }
@@ -77,6 +89,7 @@ final class HealthKitManager: ObservableObject {
     // MARK: - Daily totals
 
     func fetchDailyTotals(for date: Date) async throws -> DailyNutritionTotals {
+        guard isAvailable else { throw HealthKitError.notAvailable }
         let calendar = Calendar.current
         let start = calendar.startOfDay(for: date)
         guard let end = calendar.date(byAdding: .day, value: 1, to: start) else {
@@ -117,7 +130,7 @@ final class HealthKitManager: ObservableObject {
         let predicate = HKQuery.predicateForSamples(
             withStart: start, end: end, options: .strictStartDate
         )
-        let store = healthStore
+        guard let store = healthStore else { throw HealthKitError.notAvailable }
 
         return try await withCheckedThrowingContinuation { cont in
             let query = HKStatisticsQuery(
@@ -160,6 +173,7 @@ final class HealthKitManager: ObservableObject {
 
     /// Неделя, в которую попадает `date` (Пн–Вс)
     func fetchWeekTotals(weekOf date: Date) async throws -> [DailyNutritionTotals] {
+        guard isAvailable else { throw HealthKitError.notAvailable }
         let startMonday = monday(of: date)
         var days: [DailyNutritionTotals] = []
         for i in 0..<7 {
@@ -174,6 +188,7 @@ final class HealthKitManager: ObservableObject {
     // MARK: - Latest body mass
 
     func fetchLatestBodyMass() async throws -> Double? {
+        guard let healthStore else { throw HealthKitError.notAvailable }
         guard let type = HKObjectType.quantityType(forIdentifier: .bodyMass) else { return nil }
         return try await withCheckedThrowingContinuation { cont in
             let sort = NSSortDescriptor(key: HKSampleSortIdentifierStartDate, ascending: false)
@@ -183,7 +198,7 @@ final class HealthKitManager: ObservableObject {
                 let kg = s?.quantity.doubleValue(for: .gramUnit(with: .kilo))
                 cont.resume(returning: kg)
             }
-            self.healthStore.execute(q)
+            healthStore.execute(q)
         }
     }
 }

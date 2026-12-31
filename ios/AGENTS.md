@@ -492,6 +492,47 @@ xcodebuild test \
   -only-testing:"$(../scripts/ios_test_targets.sh)"
 ```
 
+### Mac Catalyst build and launch checks
+
+Run from `ios/` in Bash on a Mac. Record the source SHA, Xcode and SDK
+versions, and the advertised Catalyst destination. Use a dedicated
+DerivedData directory and the project's own platform settings.
+
+```bash
+set -euo pipefail
+dd="$(mktemp -d)"
+args=(-project PulsePlate.xcodeproj -scheme PulsePlate -derivedDataPath "$dd"
+      -disableAutomaticPackageResolution)
+xcodebuild -version
+xcodebuild -showsdks
+xcodebuild "${args[@]}" -showdestinations
+for cfg in Debug Release; do
+  xcodebuild "${args[@]}" -configuration "$cfg" \
+    -destination 'platform=macOS,variant=Mac Catalyst' CODE_SIGNING_ALLOWED=NO build
+  app="$dd/Build/Products/$cfg-maccatalyst/PulsePlate.app"
+  xcrun vtool -show-build "$app/Contents/MacOS/PulsePlate" | tee "$dd/$cfg.platform" |
+    awk '$1 == "platform" { seen++; if ($2 != "MACCATALYST") wrong++ }
+         END { if (!seen || wrong) exit 1 }'
+  cat "$dd/$cfg.platform"
+done
+```
+
+Require `platform MACCATALYST` for every executable slice in both builds.
+Check that the same inspection rejects an iPad simulator binary. Record
+unsigned build evidence separately from a signed launch on a physical Mac.
+For that launch, use a separate development-signed Debug build, verify its
+signature and inspect the effective entitlements with `codesign`. Require
+App Sandbox and outbound networking. Confirm that HealthKit access and
+screenshot preview data stay unavailable, then exercise free BMI and Today
+with synthetic data. Preserve the separate iPhone and iPad checks.
+
+After syncing the accepted Apple catalog, compare the compiled Mac app icon
+in Finder and the Dock and the assistant artwork in the app with the approved
+Hermes B01 assets. Check the built localization tables and visible text
+against the accepted 12 Apple storefronts plus retained Spanish. Record
+missing resources, untranslated strings and untested locales separately.
+A fallback language cannot establish coverage for the requested locale.
+
 ### Simulator troubleshooting (runtime state issues)
 
 If `xcodebuild test` fails with "Invalid device state" or "No such process", reset simulators:
@@ -593,13 +634,18 @@ private final class FailingURLProtocol: URLProtocol { ... }
 
 ## ATS (App Transport Security) policy
 
-**Debug builds:**
+**Mac Catalyst** keeps arbitrary loads disabled in both configurations.
+Only Debug uses `MacCatalyst/Info-Debug.plist` with an HTTP exception
+for `127.0.0.1` to reach the local test server. Release uses
+`MacCatalyst/Info.plist` with no exceptions and an explicit HTTPS base URL.
+
+**iOS Debug builds:**
 
 - `NSAllowsArbitraryLoads = true` (allows HTTP for local/dev endpoints)
 - `NSAllowsLocalNetworking = true` (allows localhost/127.0.0.1)
 - Configured in `PulsePlate/Info-Debug.plist`
 
-**Release builds:**
+**iOS Release builds:**
 
 - Strict ATS: `NSAllowsArbitraryLoads = false` (HTTPS only)
 - `NSAllowsLocalNetworking = false`
