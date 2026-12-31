@@ -189,6 +189,48 @@ final class AccountProfileTests: XCTestCase {
         XCTAssertEqual((input["new_goal"] as? [String: String])?["code"], "meal_planning")
     }
 
+    func testInactiveDatesDoNotConflictWithAnotherDeviceRevision() async throws {
+        let http = AccountHTTPStub([.json(owner), .json(read(1)), .json(read(2))])
+        let account = try model(http)
+        await account.start()
+        account.draft.newGoal = true
+        account.draft.startsOn = Date(timeIntervalSince1970: 1_800_000_000)
+        account.draft.endsBefore = account.draft.startsOn.addingTimeInterval(86_400)
+        XCTAssertTrue(account.hasDraft)
+        account.draft.newGoal = false
+        XCTAssertFalse(account.hasDraft)
+
+        await account.refresh()
+        XCTAssertEqual(account.snapshot?.revision, 2)
+        XCTAssertFalse(account.conflict)
+        XCTAssertFalse(account.hasDraft)
+        account.draft.grant = true
+        XCTAssertTrue(account.hasDraft)
+        account.draft.grant = false
+        account.draft.weight = "77,35"
+        XCTAssertTrue(account.hasDraft)
+    }
+
+    func testPauseRebaseLeavesNoDraftWhenOnlyPermissionWasEdited() async throws {
+        let active = #"{"version_ref":"goal1","goal":\#(goal),"status":"active","permission":null}"#
+        let paused = active.replacingOccurrences(of: "active", with: "paused")
+        let http = AccountHTTPStub([
+            .json(owner), .json(read(4, coaching: active)), .json(state(5, coaching: paused)),
+            .json(read(6, coaching: paused))
+        ])
+        let account = try model(http)
+        await account.start()
+        account.draft.startsOn = Date(timeIntervalSince1970: 1_800_000_000)
+        account.draft.grant = true
+        await account.restrict(.pause)
+        XCTAssertEqual(account.snapshot?.revision, 5)
+        XCTAssertFalse(account.draft.grant)
+        XCTAssertFalse(account.hasDraft)
+        await account.refresh()
+        XCTAssertEqual(account.snapshot?.revision, 6)
+        XCTAssertFalse(account.conflict)
+    }
+
     func testRepeatedPauseRebasesDraftOntoNewerProfileWithoutSavingEdits() async throws {
         let active = #"{"version_ref":"goal1","goal":\#(goal),"status":"active","permission":null}"#
         let paused = active.replacingOccurrences(of: "active", with: "paused")
@@ -402,6 +444,7 @@ final class AccountProfileTests: XCTestCase {
     }
 }
 
+// The lock protects every read and write of token, locked and pending.
 private nonisolated final class TestSessionStore: @unchecked Sendable {
     private let lock = NSLock()
     private var token: String? = String(repeating: "t", count: 43)
@@ -456,6 +499,7 @@ private actor AccountGate {
     }
 }
 
+// The lock protects queue and recorded, and is released before awaiting a reply.
 private nonisolated final class AccountHTTPStub: HTTPClientProtocol, @unchecked Sendable {
     private let lock = NSLock()
     private var queue: [AccountReply]

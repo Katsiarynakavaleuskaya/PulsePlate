@@ -382,14 +382,17 @@ def test_fastlane_bundle_roots_are_exactly_one_per_literal_job() -> None:
 
 def test_snapshot_device_resolver_rejects_duplicate_names(tmp_path: Path) -> None:
     model = "iPhone 18 Pro Max"
-    result = _resolve_snapshot_devices_with_inventory(
-        tmp_path,
-        {
-            "com.apple.CoreSimulator.SimRuntime.iOS-27-3": [
-                {"name": model, "udid": "first", "isAvailable": True},
-                {"name": model, "udid": "second", "isAvailable": True},
-            ],
-        },
-    )
+    tablet = "iPad Pro 13-inch (M5)"
+    runtime = "com.apple.CoreSimulator.SimRuntime.iOS-27-3"
+    devices: list[dict[str, object]] = [
+        {"name": model, "udid": "first", "isAvailable": True},
+        {"name": tablet, "udid": "tablet", "isAvailable": True},
+    ]
+    baseline = _resolve_snapshot_devices_with_inventory(tmp_path, {runtime: devices})
+    assert baseline.returncode == 0, baseline.stderr
+    assert json.loads(baseline.stdout) == [model, tablet]
+
+    devices.append({"name": model, "udid": "second", "isAvailable": True})
+    result = _resolve_snapshot_devices_with_inventory(tmp_path, {runtime: devices})
     assert result.returncode != 0
     assert "Ambiguous snapshot simulator" in result.stderr

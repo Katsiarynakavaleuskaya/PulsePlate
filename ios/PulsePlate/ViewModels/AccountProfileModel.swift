@@ -145,7 +145,15 @@ final class AccountProfileModel {
     private var baseline = ProfileDraft()
     var draft = ProfileDraft()
     var signedIn: Bool { session != nil }
-    var hasDraft: Bool { draft != baseline }
+    var hasDraft: Bool {
+        // A disabled goal sends no dates. Keep the pickers' values for a later toggle.
+        var candidate = draft
+        if !candidate.newGoal {
+            candidate.startsOn = baseline.startsOn
+            candidate.endsBefore = baseline.endsBefore
+        }
+        return candidate != baseline
+    }
     var plateProfile: ProNutritionProfile? { loaded ? snapshot?.profile.plate : nil }
 
     var isUITest: Bool { service == nil }
