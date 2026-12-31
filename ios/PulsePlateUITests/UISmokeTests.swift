@@ -42,9 +42,25 @@ final class UISmokeTests: XCTestCase {
 final class AccountProfileUITests: XCTestCase {
   @MainActor
   func testEmptyDraftAndSeparateConsent() throws {
+    checkConsent(language: "en", assistant: "PulsePlate Assistant")
+  }
+
+  @MainActor
+  func testSpanishProfileConsent() {
+    checkConsent(language: "es", assistant: "Asistente de PulsePlate")
+  }
+
+  @MainActor
+  func testRussianProfileConsent() {
+    checkConsent(language: "ru", assistant: "Помощник PulsePlate")
+  }
+
+  @MainActor
+  private func checkConsent(language: String, assistant: String) {
     continueAfterFailure = false
     let app = XCUIApplication()
-    app.launchArguments = ["-account-profile-ui-test"]
+    // The app preference takes precedence over the simulator language.
+    app.launchArguments = ["-account-profile-ui-test", "-AppLanguage", language]
     app.launch()
     defer { app.terminate() }
 
@@ -61,6 +77,8 @@ final class AccountProfileUITests: XCTestCase {
 
     let permission = app.switches["account.grant"].firstMatch
     scroll(to: permission, in: app)
+    let notice = NSPredicate(format: "label CONTAINS %@ AND label CONTAINS '.'", assistant)
+    XCTAssertTrue(app.staticTexts.matching(notice).firstMatch.exists)
     XCTAssertEqual(permission.value as? String, "0")
     toggle(permission)
     XCTAssertEqual(permission.value as? String, "1")
@@ -84,10 +102,13 @@ final class AccountProfileUITests: XCTestCase {
 
   @MainActor
   private func scroll(to element: XCUIElement, in app: XCUIApplication) {
-    for _ in 0..<6 {
-      if element.exists && element.isHittable { return }
+    // A clipped row can be hittable while the switch is still at the screen edge.
+    let bottom = app.frame.maxY - 44
+    for _ in 0..<8 {
+      if element.exists && element.isHittable && element.frame.maxY <= bottom { return }
       app.swipeUp()
     }
     XCTAssertTrue(element.isHittable)
+    XCTAssertLessThanOrEqual(element.frame.maxY, bottom)
   }
 }
