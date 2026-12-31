@@ -287,7 +287,7 @@
 "fitchef.support_flow.action.close" = "Закрыть";
 "fitchef.support_flow.action.done" = "Готово";
 
-/* Account profile and optional FitChef support */
+/* Account profile and optional meal planning support */
 "account.title" = "Аккаунт Apple";
 "account.logout" = "Выйти";
 "account.refresh" = "Обновить профиль";
@@ -315,13 +315,13 @@
 "account.diet.VEGAN" = "Веганское питание";
 "account.diet.KETO" = "Кето";
 "account.diet.PALEO" = "Палео";
-"account.coaching" = "Сопровождение FitChef по желанию";
+"account.coaching" = "Помощник PulsePlate (по желанию)";
 "account.newGoal" = "Задать или заменить цель планирования питания";
 "account.start" = "Дата начала";
 "account.end" = "Первый день без сопровождения";
 "account.utc" = "Даты указаны по UTC. Последняя дата не входит в период.";
 "account.resume" = "Возобновить сопровождение";
-"account.notice" = "FitChef может использовать текущую цель для подсказок по планированию питания. Это необязательно. Разрешение можно отозвать в любой момент. Сохранение профиля не создаёт план.";
+"account.notice" = "Помощник PulsePlate может использовать текущую цель для подсказок по планированию питания. Это необязательно. Разрешение можно отозвать в любой момент. Сохранение профиля не создаёт план.";
 "account.grant" = "Разрешить подсказки по планированию";
 "account.review" = "Проверить изменения";
 "account.discard" = "Отменить изменения";

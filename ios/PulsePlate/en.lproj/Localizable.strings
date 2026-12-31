@@ -271,7 +271,7 @@
 "fitchef.support_flow.action.close" = "Close";
 "fitchef.support_flow.action.done" = "Done";
 
-/* Account profile and optional FitChef support */
+/* Account profile and optional meal planning support */
 "account.title" = "Apple account";
 "account.logout" = "Sign out";
 "account.refresh" = "Refresh profile";
@@ -299,13 +299,13 @@
 "account.diet.VEGAN" = "Vegan";
 "account.diet.KETO" = "Keto";
 "account.diet.PALEO" = "Paleo";
-"account.coaching" = "Optional FitChef support";
+"account.coaching" = "PulsePlate Assistant (optional)";
 "account.newGoal" = "Set or replace a meal planning goal";
 "account.start" = "Start date";
 "account.end" = "First day without support";
 "account.utc" = "Dates use UTC. The end date is excluded.";
 "account.resume" = "Resume support";
-"account.notice" = "Allow FitChef to use your current goal for meal planning prompts. This is optional. You can revoke permission at any time. Saving your profile does not create a plan.";
+"account.notice" = "Allow PulsePlate Assistant to use your current goal for meal planning prompts. This is optional. You can revoke permission at any time. Saving your profile does not create a plan.";
 "account.grant" = "Allow planning prompts";
 "account.review" = "Review changes";
 "account.discard" = "Discard changes";
