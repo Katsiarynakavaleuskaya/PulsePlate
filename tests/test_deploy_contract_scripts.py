@@ -20066,10 +20066,20 @@ def test_required_lint_selects_each_protected_alertmanager_input(tmp_path: Path,
     assert output.read_text() == "selected=true\n"
 
 
-def test_alertmanager_selector_history_and_ordinary_reader_share_the_same_boundary(
+_AlertmanagerSelectorReaders = tuple[
+    Callable[..., str],
+    Callable[..., str],
+    Callable[..., None],
+    Callable[[str], bytes],
+    bytes,
+]
+
+
+@pytest.fixture
+def alertmanager_selector_readers(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """Replay the #2514 selector transition and a different PR with real native Git trees."""
+) -> _AlertmanagerSelectorReaders:
+    """Exercise both readers on native Git objects with a synthetic PR history."""
     import time
     from tests.test_docker_runtime_dependency_surface import _publisher_git_fixture_objects
 
@@ -20078,7 +20088,6 @@ def test_alertmanager_selector_history_and_ordinary_reader_share_the_same_bounda
     rows, _, node = _publisher_git_fixture_objects(root)
     prefix = "/repos/" + prometheus_source.GHCR_REPOSITORY
     repo = {"id": 1043311030, "full_name": prometheus_source.GHCR_REPOSITORY}
-    ci, cd = source._ALERT_CALLERS
     controller = (
         "820ceacc73ea96f6156e48e516a7b1c7902b4476"  # pragma: allowlist secret - public Git commit
     )
@@ -20092,38 +20101,6 @@ def test_alertmanager_selector_history_and_ordinary_reader_share_the_same_bounda
         )
         assert count == 1
         return normalized
-
-    old = b"                  tests/test_legacy_growth_guard.py \\\n"
-    new = (
-        b"                  tests/test_application_ownership.py \\\n"
-        b"                  tests/test_python_import_semantics.py \\\n"
-    )
-    slot = b"                  tests/test_other_group.py \\\n"
-
-    def miniature(match: re.Match[bytes]) -> bytes:
-        name = match[2]
-        fixed = b"                  tests/test_" + name + b".py\n"
-        prefix = {b"route_contract_safety": new, b"merge_governance": slot}.get(name, b"")
-        return match[1] + prefix + fixed
-
-    # Preserve the reviewed shell independently of future changes to real selector membership.
-    current, count = re.subn(
-        rb"(?m)(^              ([a-z_]+)\)\n                add_suite \\\n)"
-        rb"(?:                  tests/[a-zA-Z0-9_/]+\.py(?: \\)?\n)+(?=                ;;\n)",
-        miniature,
-        workflow(ci),
-    )
-    assert count == 14 and current.count(new) == current.count(slot) == 2
-    prior = current.replace(new, old)
-    selected = re.findall(rb"(?m)^                  (tests/[^ \n]+\.py)", current)
-    accepted = {path: ("100644", b"protected\n") for path in source._ALERT_PROTECTED_INPUT_PATHS}
-    accepted.update({path.decode(): ("100644", b"test\n") for path in selected})
-    accepted.update({ci: ("100644", current), cd: ("100644", workflow(cd))})
-    retired = "tests/test_legacy_growth_guard.py"
-    initial = {**accepted, ci: ("100644", prior), retired: ("100644", b"test\n")}
-    base = node(None, initial, "base")
-    original = node(base, accepted, "final PR head")
-    squash = node(base, accepted, "squash")
 
     class API(_AlertmanagerGitCapture):
         deadline = time.monotonic() + 90
@@ -20149,8 +20126,202 @@ def test_alertmanager_selector_history_and_ordinary_reader_share_the_same_bounda
         }
         return source._alertmanager_publisher_history(API(), root, start, end, controller)
 
-    def ordinary(start: str, end: str) -> None:
-        source._alertmanager_ordinary_inputs(API(), root, start, end, consumer_2495=False)
+    def ordinary(start: str, end: str, *, consumer_2495: bool = False) -> None:
+        source._alertmanager_ordinary_inputs(API(), root, start, end, consumer_2495=consumer_2495)
+
+    return node, observe, ordinary, workflow, pin
+
+
+def _ios_ci_versions(raw: bytes) -> tuple[bytes, bytes]:
+    """Reproduce the two reviewed iOS tails even when the checkout already runs 27.3."""
+    prefix, anchor, jobs = raw.partition(b"\n  ios-tests:\n")
+    assert anchor
+    # Literal fixture changes, independent of the reader's digest checks.
+    changes = (
+        (b"27.2", b"27.3", 23),
+        (
+            b"The 60m fallback leaves nominal 20m setup/diagnostic headroom, "
+            b"not a guarantee or SLA;",
+            b"Allow 15m for simulator setup in addition to the existing 60m job budget.",
+            1,
+        ),
+        (
+            b"IOS_TESTS_JOB_TIMEOUT_MINUTES || '60'",
+            b"IOS_TESTS_JOB_TIMEOUT_MINUTES || '75'",
+            1,
+        ),
+        (
+            b"iPad sequential caps total 37m; iPhone remains 35m within the same 45m job.\n"
+            b"    timeout-minutes: 45",
+            b"iPad sequential caps total 37m; iPhone remains 35m. "
+            b"Reserve up to 15m for simulator setup.\n"
+            b"    timeout-minutes: ${{ fromJSON(vars.IOS_UI_SMOKE_JOB_TIMEOUT_MINUTES || '60') }}",
+            1,
+        ),
+        (
+            b'          echo "DEVELOPER_DIR=$SELECTED"',
+            b'          export DEVELOPER_DIR="$SELECTED"\n          echo "DEVELOPER_DIR=$SELECTED"',
+            2,
+        ),
+        (
+            b'if [[ "$SWIFT_VERSION_OUTPUT" != *"Apple Swift version 6.4"* ]]; then',
+            b'if [[ ! "$SWIFT_VERSION_OUTPUT" =~ "Apple Swift version 6.4"'
+            b"([.][0-9]+)?[[:space:]] ]]; then",
+            2,
+        ),
+        (
+            b"        id: select-destination\n",
+            b"        id: select-destination\n        timeout-minutes: 15\n",
+            2,
+        ),
+        (
+            b'../scripts/ci/select_ios_simulator.py --family "${{ matrix.family }}"',
+            b'../scripts/ci/select_ios_simulator.py --family "${{ matrix.family }}" --provision',
+            2,
+        ),
+        (
+            b'              "-only-testing:PulsePlateUITests/UISmokeTests/testLaunch",\n',
+            b'              "-only-testing:PulsePlateUITests/UISmokeTests/testLaunch",\n'
+            b'              "-only-testing:PulsePlateUITests/AccountProfileUITests",\n',
+            1,
+        ),
+    )
+    reverse = b"27.3" in jobs
+    for old, new, count in changes:
+        source, target = (new, old) if reverse else (old, new)
+        assert jobs.count(source) == count
+        jobs = jobs.replace(source, target)
+    other = prefix + anchor + jobs
+    return (other, raw) if reverse else (raw, other)
+
+
+_ALERT_TEST_SELECTOR_PATTERN = (
+    rb"(?m)(^              ([a-z_]+)\)\n                add_suite \\\n)"
+    rb"(?:                  tests/[a-zA-Z0-9_/]+\.py(?: \\)?\n)+(?=                ;;\n)"
+)
+
+
+def _ios_transition_fixture(raw: bytes) -> bytes:
+    """Keep the historical full-file pair reproducible after future selector edits."""
+    # Test paths are relative to tests/ and omit .py. Only the two copies of each
+    # list are rebuilt. The reader still checks every byte of this historical CI.
+    suites = {
+        b"billing_entitlement": b"""
+            test_api_tiers_db_lookup test_billing_openapi_contract
+            test_ios_receipt_verification_api test_paid_route_guards
+            test_payment_reconciliation_api test_payments_activation_paywall_events
+            test_payment_source_contract_api test_payment_webhook_signature_api
+            test_pro_payments_openapi_contract test_subscription_activation_api
+        """,
+        b"insight_ai": b"""
+            test_bmi_query_redos_guard test_core_ai_insight_runtime test_fitchef_insight_api
+            test_fitchef_companion_helpers test_fitchef_structured_api
+            test_fitchef_structured_contracts test_insight_error_hygiene
+            test_insight_rag_response_fields test_insight_vip_guard_api
+            test_insight_vip_monthly_quota_api test_legacy_insight_registration_bootstrap
+            test_legacy_insight_router test_llm_extras test_philosophy_pipeline
+            test_rag_orchestration test_rag_validation test_rag_vector_feature_flag_guard
+            test_vector_rag test_philosophy_validation_integration
+            test_rate_limit_llm_and_exports_api
+        """,
+        b"openapi_contract": b"""
+            test_account_auth test_application_metadata test_canonical_openapi_policy
+            test_main_paywall_bootstrap test_openapi_determinism
+            test_openapi_import_safe_orm_guard test_openapi_namespace_guards
+            test_paywall_exposure_ledger_api
+        """,
+        b"food_catalog": b"""
+            test_off_nutrition_bridge test_off_nutrition_resolver test_food_schema_provenance
+            test_food_store_additional_coverage test_food_store_coverage test_food_store_service
+            test_food_provenance_verification_bundle test_openfoodfacts_client
+            test_unified_db_basics test_unified_db_off_coverage test_food_merge
+            edges/test_unified_db_off_flags test_food_apis_snapshot_w1
+            test_food_sources_snapshot_manager test_admin_scheduler_access
+            test_scheduler_final_coverage
+        """,
+        b"route_contract_safety": b"""
+            test_alembic_autogenerate_completeness test_api test_api_key_dependency_ownership
+            test_bmi_compat_router core/ai/test_bounded_insight_semantic_cache
+            core/ai/test_cache_observability core/ai/test_exact_fuzzy_cache
+            core/ai/test_semantic_cache_backend_selection
+            core/ai/test_semantic_cache_offline_admission_runner
+            core/ai/test_semantic_cache_shadow_admission_harness test_app_endpoints_combined
+            test_app_error_handling_combined test_app_extended_coverage test_app_db_fallback_97
+            test_core_db_async_optional test_core_db_comprehensive test_core_db_missing_coverage
+            test_db_engine_reuse_diff_coverage test_db_missing_lines_coverage
+            test_app_lifespan_additional test_canonical_application_lifespan
+            test_creative_research_eval_contract test_food_search_foundation
+            test_foods_router_coverage_boost test_judgment_core test_judgment_eval_contract
+            test_legacy_bmi_shims test_legacy_app_diff_coverage test_application_ownership
+            test_python_import_semantics test_legacy_premium_weekly_plan_registration_bootstrap
+            test_legacy_weekly_menu_builder_access test_legacy_weekly_plan_alias_api
+            test_lenient_mode_warning test_metrics test_paywall_exposure_ledger_api
+            test_paywall_exposure_ledger_service test_production_runtime_invariants
+            test_pro_vip_route_dependency_guard test_route_family_bootstrap
+            test_semantic_cache_bounded_insight_experiment_contract
+            test_semantic_cache_backend_selection_contract
+            test_philosophy_admission_dry_run_report test_philosophy_admission_policy_oracle
+            test_verification_provenance_admission_report
+            test_semantic_cache_observability_contract test_semantic_cache_scaffold_contract
+            vip/test_vip_diff_coverage
+        """,
+        b"merge_governance": b"""
+            test_check_pr_size_governance test_ci_risk_profile test_orchestration_merge_ready
+            test_pr_body_phase2_gates test_pr_merge_readiness_gate test_pr_review_closeout
+            test_review_threads_disposition_strict
+        """,
+        b"operator_plane_slack": b"""
+            test_ci_risk_profile test_ci_workflow_pr_size_governance_contract
+            test_experiment_operator_ledger test_experiment_slack_kpp_renderer
+            test_experiment_slack_socket_bridge test_runtime_toolchain_alignment
+        """,
+    }
+
+    def render(match: re.Match[bytes]) -> bytes:
+        paths = [b"                  tests/" + n + b".py" for n in suites[match[2]].split()]
+        return match[1] + b" \\\n".join(paths) + b"\n"
+
+    frozen, count = re.subn(_ALERT_TEST_SELECTOR_PATTERN, render, raw)
+    assert count == 14
+    return frozen
+
+
+def test_alertmanager_selector_history_and_ordinary_reader_share_the_same_boundary(
+    alertmanager_selector_readers: _AlertmanagerSelectorReaders,
+) -> None:
+    """Replay the #2514 selector transition and a different PR with real native Git trees."""
+    node, observe, ordinary, workflow, pin = alertmanager_selector_readers
+    controller = pin.split(b"'")[1].decode()
+    source = alertmanager_source
+    ci, cd = source._ALERT_CALLERS
+    ios_272, _ = _ios_ci_versions(workflow(ci))
+
+    old = b"                  tests/test_legacy_growth_guard.py \\\n"
+    new = (
+        b"                  tests/test_application_ownership.py \\\n"
+        b"                  tests/test_python_import_semantics.py \\\n"
+    )
+    slot = b"                  tests/test_other_group.py \\\n"
+
+    def miniature(match: re.Match[bytes]) -> bytes:
+        name = match[2]
+        fixed = b"                  tests/test_" + name + b".py\n"
+        prefix = {b"route_contract_safety": new, b"merge_governance": slot}.get(name, b"")
+        return match[1] + prefix + fixed
+
+    # Preserve the reviewed shell independently of future changes to real selector membership.
+    current, count = re.subn(_ALERT_TEST_SELECTOR_PATTERN, miniature, ios_272)
+    assert count == 14 and current.count(new) == current.count(slot) == 2
+    prior = current.replace(new, old)
+    selected = re.findall(rb"(?m)^                  (tests/[^ \n]+\.py)", current)
+    accepted = {path: ("100644", b"protected\n") for path in source._ALERT_PROTECTED_INPUT_PATHS}
+    accepted.update({path.decode(): ("100644", b"test\n") for path in selected})
+    accepted.update({ci: ("100644", current), cd: ("100644", workflow(cd))})
+    retired = "tests/test_legacy_growth_guard.py"
+    initial = {**accepted, ci: ("100644", prior), retired: ("100644", b"test\n")}
+    base = node(None, initial, "base")
+    original = node(base, accepted, "final PR head")
+    squash = node(base, accepted, "squash")
 
     error = prometheus_source.QualificationError
     expansion = (
@@ -20188,7 +20359,7 @@ def test_alertmanager_selector_history_and_ordinary_reader_share_the_same_bounda
     ordinary(squash, proposed)
     assert observe(squash, merged, proposed) == controller
     with pytest.raises(error, match="^AM_ordinary_protected_change$"):
-        source._alertmanager_ordinary_inputs(API(), root, squash, proposed, consumer_2495=True)
+        ordinary(squash, proposed, consumer_2495=True)
 
     moved = current.replace(slot, old + slot)
     duplicate_pin = current.replace(pin, pin + b"\n" + pin)
@@ -20232,6 +20403,100 @@ def test_alertmanager_selector_history_and_ordinary_reader_share_the_same_bounda
     assert b'case "$group" in' in normalized
     with pytest.raises(error, match="^AM_selector_workflow$"):
         source._alertmanager_ci_selectors(normalized.replace(b'case "$group" in', b"case x in"))
+
+
+def test_alertmanager_ios_transition_is_exact_and_directional(
+    alertmanager_selector_readers: _AlertmanagerSelectorReaders,
+) -> None:
+    """Both native paths accept the reviewed upgrade and reject unreviewed transitions."""
+    node, observe, ordinary, workflow, pin = alertmanager_selector_readers
+    controller = pin.split(b"'")[1].decode()
+    source = alertmanager_source
+    ci, cd = source._ALERT_CALLERS
+    earlier, later = _ios_ci_versions(_ios_transition_fixture(workflow(ci)))
+    assert _ios_ci_versions(later) == (earlier, later)
+    assert _ios_ci_versions(earlier) == (earlier, later)
+    error = prometheus_source.QualificationError
+    paths = re.findall(rb"(?m)^                  (tests/[^ \n]+\.py)", earlier)
+    assert len(paths) == 230
+    files = {path: ("100644", b"protected\n") for path in source._ALERT_PROTECTED_INPUT_PATHS}
+    files.update({path.decode(): ("100644", b"test\n") for path in paths})
+    files[cd] = ("100644", workflow(cd))
+    initial = {**files, ci: ("100644", earlier)}
+    accepted = {**files, ci: ("100644", later)}
+    base = node(None, initial, "CI 27.2")
+    head = node(base, accepted, "CI 27.3 PR")
+    squash = node(base, accepted, "CI 27.3 squash")
+    ordinary(base, head)
+    assert observe(base, squash, head) == controller
+    with pytest.raises(error, match="^AM_history_selector_original_squash$"):
+        observe(base, squash, base)
+
+    def reject(
+        start: str,
+        candidate: dict[str, tuple[str, bytes]],
+        reason: str,
+        historical_reason: str | None = None,
+    ) -> None:
+        invalid = node(start, candidate, reason)
+        with pytest.raises(error, match=f"^{reason}$"):
+            ordinary(start, invalid)
+        with pytest.raises(error, match=f"^{historical_reason or reason}$"):
+            observe(start, invalid, invalid)
+
+    reject(squash, initial, "AM_selector_workflow_transition")
+    for old, new, reason in (
+        (b"contents: read", b"contents: write", "AM_selector_workflow"),
+        (b" --provision\n", b" --provision --other\n", "AM_selector_workflow"),
+        (b"Xcode 27.3", b"Xcode 27.4", "AM_selector_workflow"),
+        (pin, pin + b"\n" + pin, "AM_selector_incumbent_pin"),
+        (pin, pin.replace(controller.encode(), b"b" * 40), "AM_selector_incumbent_pin"),
+    ):
+        assert old in later
+        reject(base, {**accepted, ci: ("100644", later.replace(old, new, 1))}, reason)
+    reject(base, {**accepted, ci: ("100755", later)}, "AM_ordinary_regular_input")
+    reject(
+        base,
+        {**accepted, "tests/__init__.py": ("100644", b"changed")},
+        "AM_ordinary_protected_change",
+        "AM_history_protected_repair_dispatch",
+    )
+    altered_cd = workflow(cd).replace(b"--alertmanager-qualification-run", b"--other-run")
+    assert altered_cd != workflow(cd)
+    reject(
+        base,
+        {**accepted, cd: ("100644", altered_cd)},
+        "AM_ordinary_protected_change",
+        "AM_history_exact_repair_Q_S_coordinates",
+    )
+    modified_cd = ("100644", workflow(cd) + b"# additional change\n")
+    alternate_base = node(None, {**initial, cd: modified_cd}, "unexpected CD on both sides")
+    reject(alternate_base, {**accepted, cd: modified_cd}, "AM_selector_workflow_transition")
+
+    # A valid mirrored addition remains legal within 27.3, never across version boundaries.
+    extra = "tests/test_additional_ios_case.py"
+    anchor = b"                  tests/test_account_auth.py \\\n"
+    assert earlier.count(anchor) == later.count(anchor) == 2
+    updated = anchor + f"                  {extra} \\\n".encode()
+
+    def extended(raw: bytes) -> dict[str, tuple[str, bytes]]:
+        return {
+            **files,
+            extra: ("100644", b"test\n"),
+            ci: ("100644", raw.replace(anchor, updated)),
+        }
+
+    variant = extended(later)
+    adjacent = node(squash, variant, "27.3 selector only")
+    ordinary(squash, adjacent)
+    assert observe(squash, adjacent, adjacent) == controller
+    reject(base, variant, "AM_selector_workflow_transition")
+    # Identical selectors on both sides still cannot substitute a different full-file pair.
+    other_base = node(None, extended(earlier), "27.2 with another list")
+    reject(other_base, variant, "AM_selector_workflow_transition")
+    missing = accepted.copy()
+    del missing["tests/test_account_auth.py"]
+    reject(base, missing, "AM_ordinary_input_inventory")
 
 
 def _exercise_publisher_history(
