@@ -38,3 +38,56 @@ final class UISmokeTests: XCTestCase {
     )
   }
 }
+
+final class AccountProfileUITests: XCTestCase {
+  @MainActor
+  func testEmptyDraftAndSeparateConsent() throws {
+    continueAfterFailure = false
+    let app = XCUIApplication()
+    app.launchArguments = ["-account-profile-ui-test"]
+    app.launch()
+    defer { app.terminate() }
+
+    let age = app.textFields["pro.profile.age_years"]
+    XCTAssertTrue(age.waitForExistence(timeout: 15))
+    XCTAssertFalse(app.buttons["account.confirm"].exists)
+
+    let goal = app.switches["account.newGoal"].firstMatch
+    scroll(to: goal, in: app)
+    XCTAssertEqual(goal.value as? String, "0")
+    XCTAssertFalse(app.switches["account.grant"].firstMatch.exists)
+    toggle(goal)
+    XCTAssertEqual(goal.value as? String, "1")
+
+    let permission = app.switches["account.grant"].firstMatch
+    scroll(to: permission, in: app)
+    XCTAssertEqual(permission.value as? String, "0")
+    toggle(permission)
+    XCTAssertEqual(permission.value as? String, "1")
+    let review = app.buttons["account.review"]
+    scroll(to: review, in: app)
+    XCTAssertFalse(review.isEnabled)
+    let discard = app.buttons["account.discard"]
+    scroll(to: discard, in: app)
+    discard.tap()
+    XCTAssertFalse(app.buttons["account.confirm"].exists)
+    XCTAssertFalse(permission.exists)
+  }
+
+  @MainActor
+  private func toggle(_ element: XCUIElement) {
+    // SwiftUI exposes the entire form row as a switch. Tap its trailing control
+    // instead of the label at the center of the row, including on wide iPads.
+    element.coordinate(withNormalizedOffset: CGVector(dx: 1, dy: 0.5))
+      .withOffset(CGVector(dx: -40, dy: 0)).tap()
+  }
+
+  @MainActor
+  private func scroll(to element: XCUIElement, in app: XCUIApplication) {
+    for _ in 0..<6 {
+      if element.exists && element.isHittable { return }
+      app.swipeUp()
+    }
+    XCTAssertTrue(element.isHittable)
+  }
+}
