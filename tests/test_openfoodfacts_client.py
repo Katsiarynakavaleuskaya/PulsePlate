@@ -375,9 +375,26 @@ class TestOFFClient:
         assert asyncio.run(self.client.search_products(marker)) == []
         assert asyncio.run(self.client.get_product_details(marker)) is None
         assert request.await_count == 2
-        assert "operation=search_products; category=AssertionError" in caplog.text
-        assert "operation=get_product_details; category=AssertionError" in caplog.text
+        records = [
+            record
+            for record in caplog.records
+            if record.name == "core.food_apis.openfoodfacts_client"
+        ]
+        assert [(record.levelno, record.getMessage()) for record in records] == [
+            (
+                logging.DEBUG,
+                "OFF request blocked; operation=search_products; category=AssertionError",
+            ),
+            (
+                logging.DEBUG,
+                "OFF product details blocked in tests; "
+                "operation=get_product_details; category=AssertionError",
+            ),
+        ]
         assert marker not in caplog.text
+        assert all(
+            record.exc_info is None and marker not in repr(record.args) for record in records
+        )
         asyncio.run(self.client.close())
 
     def test_strict_search_failure_is_private_and_request_local(

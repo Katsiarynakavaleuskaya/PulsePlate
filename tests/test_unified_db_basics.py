@@ -494,23 +494,23 @@ class TestUnifiedCacheAdmission:
         asyncio.run(db.close())
 
     @pytest.mark.parametrize(
-        "damage",
+        ("damage", "diagnostic"),
         [
-            "schema",
-            "manifest",
-            "missing",
-            "duplicate-id",
-            "macro",
-            "missing-input",
-            "repeated-input",
-            "reused-input",
-            "type",
-            "overflow",
-            "unicode",
+            ("schema", "Unsupported common-food cache schema"),
+            ("manifest", "Stale common-food manifest version"),
+            ("missing", "Common-food membership is not exact"),
+            ("duplicate-id", "Duplicate common-food source identity across manifest slots"),
+            ("macro", "Invalid common-food macronutrient bounds for salmon"),
+            ("missing-input", "Missing common-food nutrition evidence for salmon"),
+            ("repeated-input", "Duplicate common-food nutrition evidence for salmon"),
+            ("reused-input", "Duplicate common-food nutrition evidence across manifest slots"),
+            ("type", "Common-food manifest identity mismatch"),
+            ("overflow", "Invalid common-food numeric shape for salmon"),
+            ("unicode", "Invalid common-food text"),
         ],
     )
     def test_weekly_and_legacy_readers_preserve_rejected_snapshot(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, damage: str
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, damage: str, diagnostic: str
     ) -> None:
         """Neither reader may repair a damaged versioned file through a legacy sweep."""
         path = tmp_path / "common_foods.json"
@@ -545,6 +545,9 @@ class TestUnifiedCacheAdmission:
         else:
             row["name"] = "\ud800"
 
+        with pytest.raises(CommonFoodsCacheAdmissionError) as rejected:
+            UnifiedFoodDatabase._validate_common_foods_envelope(envelope)
+        assert str(rejected.value) == diagnostic
         raw = json.dumps(envelope).encode()
         path.write_bytes(raw)
         with patch.object(db, "search_food", new_callable=AsyncMock) as search:
@@ -606,14 +609,30 @@ class TestUnifiedCacheAdmission:
         if detail:
             key = f"{source}_{item.source_id}"
 
+        assert unified_db_module._check_unified_cache_row(key, asdict(item)) == item
         if damage == "provider":
+            # The wrong provider can supply internally consistent evidence for the same ID.
             item.nutrition_inputs[0]["source"] = "off" if source == "usda" else "usda"
+            inputs = nutrition_inputs_from_unified_wire(
+                nutrition_inputs_wire=item.nutrition_inputs,
+                nutrients_per_100g={},
+                fallback_source="",
+                record_id=item.source_id,
+            )
+            resolved = merge_wire_nutrition_sources(primary_inputs=inputs, secondary_inputs=[])
+            item.nutrition_provenance = dict(resolved.provenance)
+            item.nutrition_nutrient_confidence = dict(resolved.nutrient_confidence)
+            item.nutrition_confidence = resolved.confidence
+            assert unified_db_module._nutrition_replays(item)
         elif damage == "empty":
             item.nutrition_inputs.clear()
         elif damage == "quantity":
             item.nutrients_per_100g["protein_g"] = 11.0
         else:
             item.nutrition_inputs[0]["record_id"] = "different"
+            assert unified_db_module._nutrition_replays(item)
+        with pytest.raises(ValueError, match="^Mismatched unified lookup evidence$"):
+            unified_db_module._check_unified_cache_row(key, asdict(item))
         path = tmp_path / "unified_food_cache.json"
         raw = json.dumps({"schema_version": "unified-food-cache.v2", key: asdict(item)})
         path.write_text(raw, encoding="utf-8")
@@ -635,15 +654,56 @@ class TestUnifiedCacheAdmission:
         asyncio.run(db.close())
 
     def test_label_alone_cannot_admit_an_ordinary_merge(self, tmp_path: Path) -> None:
-        item = make_common_food_item(0)
-        item.source = "USDA FoodData Central + Open Food Facts (merged)"
-        item.nutrition_inputs.append(dict(item.nutrition_inputs[0]))
+        key = "search_apple"
         path = tmp_path / "unified_food_cache.json"
-        document = {"schema_version": "unified-food-cache.v2", "search_apple": asdict(item)}
-        path.write_text(json.dumps(document), encoding="utf-8")
         db = UnifiedFoodDatabase(cache_dir=str(tmp_path))
-        assert not db._memory_cache
+        assert db.off_client is not None
+        usda = UnifiedFoodItem.from_usda_item(
+            USDAFoodItem(321, "Apple", None, {"protein_g": 1.0}, "Foundation", None)
+        )
+        off = db.off_client._parse_product_item(
+            {"code": "456", "product_name": "Apple", "nutriments": {"proteins_100g": 1.0}}
+        )
+        assert off is not None
+        item = UnifiedFoodItem.from_usda_and_off_merge(usda, UnifiedFoodItem.from_off_item(off))
+        assert [entry["source"] for entry in item.nutrition_inputs] == ["usda", "off"]
+        assert item.nutrition_provenance == {"protein_g": "usda"}
+        assert unified_db_module._nutrition_replays(item)
+        assert unified_db_module._check_unified_cache_row(key, asdict(item)) == item
+        document = {"schema_version": "unified-food-cache.v2", key: asdict(item)}
+        path.write_text(json.dumps(document), encoding="utf-8")
+        db._load_cache()
+        assert db._memory_cache == {key: item}
+        with (
+            patch.object(db.usda_client, "search_foods", return_value=[]) as search,
+            patch.object(db.off_client, "search_products", return_value=[]) as supplement,
+        ):
+            assert asyncio.run(db.search_food("apple")) == [item]
+            search.assert_not_awaited()
+            supplement.assert_not_awaited()
         asyncio.run(db.close())
+
+        # Both sources supplied the same key. Removing OFF preserves the
+        # complete USDA projection, isolating the provider membership check.
+        item.nutrition_inputs[1] = dict(item.nutrition_inputs[0])
+        assert len(item.nutrition_inputs) == 2
+        assert unified_db_module._nutrition_replays(item)
+        with pytest.raises(ValueError, match="^Mismatched unified lookup evidence$"):
+            unified_db_module._check_unified_cache_row(key, asdict(item))
+        document[key] = asdict(item)
+        raw = json.dumps(document)
+        path.write_text(raw, encoding="utf-8")
+        rejected = UnifiedFoodDatabase(cache_dir=str(tmp_path))
+        assert not rejected._memory_cache
+        assert rejected.off_client is not None
+        with (
+            patch.object(rejected.usda_client, "search_foods", return_value=[]) as search,
+            patch.object(rejected.off_client, "search_products", return_value=[]),
+        ):
+            assert asyncio.run(rejected.search_food("apple")) == []
+            search.assert_awaited_once_with("apple", page_size=5)
+        assert path.read_text(encoding="utf-8") == raw
+        asyncio.run(rejected.close())
 
     def test_search_food_off_fallback_failure_is_category_only(
         self,
@@ -671,16 +731,15 @@ class TestUnifiedCacheAdmission:
         assert asyncio.run(db.get_food_by_id("openfoodfacts", "0123")) is None
         off_client.get_product_details.assert_awaited_once_with("0123")
         assert "openfoodfacts_0123" not in db._memory_cache
-        assert "Open Food Facts detail request failed; category=RuntimeError" in caplog.text
         assert provider_marker not in caplog.text
         sink_records = [
-            record
-            for record in caplog.records
-            if record.getMessage()
-            == "Unified DB Open Food Facts search failed; category=RuntimeError"
+            record for record in caplog.records if record.name == unified_db_module.__name__
         ]
-        assert len(sink_records) == 1
-        assert sink_records[0].exc_info is None
+        assert [(record.levelno, record.getMessage()) for record in sink_records] == [
+            (logging.ERROR, "Unified DB Open Food Facts search failed; category=RuntimeError"),
+            (logging.ERROR, "Open Food Facts detail request failed; category=RuntimeError"),
+        ]
+        assert all(record.exc_info is None for record in sink_records)
         asyncio.run(db.close())
 
     def test_off_detail_round_trip_and_retry_after_uncacheable_row(
@@ -735,6 +794,9 @@ class TestUnifiedCacheAdmission:
         row = asdict(make_common_food_item(0))
         last = asdict(make_common_food_item(1))
         key = "search_second"
+        original = {"schema_version": "unified-food-cache.v2", "search_first": row, key: last}
+        cache.write_text(json.dumps(original), encoding="utf-8")
+        assert set(unified_db_module._read_unified_cache(cache)) == {"search_first", key}
         if damage == "boolean":
             last["nutrients_per_100g"]["fat_g"] = True
         elif damage == "malformed":
@@ -761,9 +823,22 @@ class TestUnifiedCacheAdmission:
         if damage == "duplicate":
             raw = '{"schema_version":"unified-food-cache.v2",' + raw[1:]
         elif damage == "overflow":
-            raw = raw.replace('"nutrient_1": 2.0', '"nutrient_1": 1e999')
+            raw = raw.replace('"nutrient_1": 2.0', '"nutrient_1": 1e999', 1)
             assert "1e999" in raw
         cache.write_text(raw, encoding="utf-8")
+        diagnostic = {
+            "stale": "Unsupported unified cache generation",
+            "duplicate": "Duplicate member in common-food cache JSON",
+            "overflow": "Invalid unified cache row",
+            "boolean": "Invalid unified cache row",
+            "malformed": "Invalid unified cache fields",
+            "cost": "Invalid unified cache row",
+            "evidence": "Invalid unified cache evidence",
+        }.get(damage, "Mismatched unified lookup evidence")
+        error = CommonFoodsCacheAdmissionError if damage == "duplicate" else ValueError
+        with pytest.raises(error) as rejected:
+            unified_db_module._read_unified_cache(cache)
+        assert str(rejected.value) == diagnostic
         db = UnifiedFoodDatabase(cache_dir=str(tmp_path))
         assert db._memory_cache == {}
         db._save_cache()
