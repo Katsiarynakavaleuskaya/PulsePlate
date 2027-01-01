@@ -20,8 +20,8 @@ opentelemetry-sdk>=1.38.0,<2.0.0
 opentelemetry-exporter-otlp-proto-http>=1.38.0,<2.0.0
 httpx>=0.28.1,<1.0.0
 requests>=2.33.0,<3.0.0
-# Security floor: October 23 cutoff in docs/security/PYTHON_STABILIZATION_2026_10.md.
-pillow>=13.0.0,<14.0.0
+# Temporary backport for CVE-2026-137940. See docs/security/CVE-2026-137940-pillow-backport.md.
+pillow==13.0.0+pulseplate.1
 python-dotenv>=1.2.1,<2.0.0
 prometheus-client>=0.23.1,<1.0.0
 # Security floor: GHSA-mj87-hwqh-73pj / CVE-2026-40347

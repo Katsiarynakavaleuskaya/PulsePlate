@@ -28,7 +28,10 @@ async def _deterministic_day_micros(
     return {"iron_mg": total_iron_mg}
 
 
-def test_plate_targets_integration_workflow(client: TestClient) -> None:
+def test_plate_targets_integration_workflow(
+    client: TestClient,
+    pro_headers: dict[str, str],
+) -> None:
     """Test complete workflow from Plate generation to Targets comparison."""
     # Step 1: Generate plate
     plate_payload = {
@@ -40,9 +43,7 @@ def test_plate_targets_integration_workflow(client: TestClient) -> None:
         "goal": "maintain",
     }
 
-    plate_resp = client.post(
-        "/api/v1/premium/plate", json=plate_payload, headers={"X-API-Key": "test_key"}
-    )
+    plate_resp = client.post("/api/v1/pro/nutrition/plate", json=plate_payload, headers=pro_headers)
     assert plate_resp.status_code == 200
     assert plate_resp.headers["content-type"].startswith("application/json")
     plate_data = plate_resp.json()
@@ -60,9 +61,9 @@ def test_plate_targets_integration_workflow(client: TestClient) -> None:
     }
 
     targets_resp = client.post(
-        "/api/v1/premium/targets",
+        "/api/v1/pro/nutrition/targets",
         json=targets_payload,
-        headers={"X-API-Key": "test_key"},
+        headers=pro_headers,
     )
     assert targets_resp.status_code == 200
     assert targets_resp.headers["content-type"].startswith("application/json")
@@ -96,6 +97,7 @@ def test_plate_targets_integration_workflow(client: TestClient) -> None:
 
 def test_plate_targets_micros_coverage(
     client: TestClient,
+    pro_headers: dict[str, str],
 ) -> None:
     """Test that plate micros can be compared against target micros."""
     dependencies = pro_nutrition_plate.PlateServiceDependencies(
@@ -136,9 +138,9 @@ def test_plate_targets_micros_coverage(
     }
 
     targets_resp = client.post(
-        "/api/v1/premium/targets",
+        "/api/v1/pro/nutrition/targets",
         json=targets_payload,
-        headers={"X-API-Key": "test_key"},
+        headers=pro_headers,
     )
     assert targets_resp.status_code == 200
     assert targets_resp.headers["content-type"].startswith("application/json")
@@ -161,7 +163,7 @@ def test_plate_targets_micros_coverage(
     assert "iron_mg" in common_micros
 
 
-def test_plate_targets_different_goals(client: TestClient) -> None:
+def test_plate_targets_different_goals(client: TestClient, pro_headers: dict[str, str]) -> None:
     """Test plate-targets integration with different goals."""
     test_cases = [
         {"goal": "loss", "deficit_pct": 20},
@@ -181,9 +183,9 @@ def test_plate_targets_different_goals(client: TestClient) -> None:
         # Generate plate
         plate_payload = {**base_payload, **case}
         plate_resp = client.post(
-            "/api/v1/premium/plate",
+            "/api/v1/pro/nutrition/plate",
             json=plate_payload,
-            headers={"X-API-Key": "test_key"},
+            headers=pro_headers,
         )
         assert plate_resp.status_code == 200
         assert plate_resp.headers["content-type"].startswith("application/json")
@@ -192,9 +194,9 @@ def test_plate_targets_different_goals(client: TestClient) -> None:
         # Generate targets
         targets_payload = {**base_payload, **case, "life_stage": "adult", "lang": "en"}
         targets_resp = client.post(
-            "/api/v1/premium/targets",
+            "/api/v1/pro/nutrition/targets",
             json=targets_payload,
-            headers={"X-API-Key": "test_key"},
+            headers=pro_headers,
         )
         assert targets_resp.status_code == 200
         assert targets_resp.headers["content-type"].startswith("application/json")
@@ -207,7 +209,7 @@ def test_plate_targets_different_goals(client: TestClient) -> None:
         assert "priority_micros" in targets_data
 
 
-def test_plate_targets_life_stage_warnings(client: TestClient) -> None:
+def test_plate_targets_life_stage_warnings(client: TestClient, pro_headers: dict[str, str]) -> None:
     """Test that life stage warnings from targets are relevant for plate generation."""
     # Test with pregnant woman
     payload = {
@@ -222,9 +224,7 @@ def test_plate_targets_life_stage_warnings(client: TestClient) -> None:
     }
 
     # Generate targets (should have warnings)
-    targets_resp = client.post(
-        "/api/v1/premium/targets", json=payload, headers={"X-API-Key": "test_key"}
-    )
+    targets_resp = client.post("/api/v1/pro/nutrition/targets", json=payload, headers=pro_headers)
     assert targets_resp.status_code == 200
     assert targets_resp.headers["content-type"].startswith("application/json")
     targets_data = targets_resp.json()
@@ -239,9 +239,7 @@ def test_plate_targets_life_stage_warnings(client: TestClient) -> None:
 
     # Generate plate (should work despite warnings)
     plate_payload = {k: v for k, v in payload.items() if k not in ["life_stage", "lang"]}
-    plate_resp = client.post(
-        "/api/v1/premium/plate", json=plate_payload, headers={"X-API-Key": "test_key"}
-    )
+    plate_resp = client.post("/api/v1/pro/nutrition/plate", json=plate_payload, headers=pro_headers)
     assert plate_resp.status_code == 200
     assert plate_resp.headers["content-type"].startswith("application/json")
     plate_data = plate_resp.json()
@@ -251,7 +249,10 @@ def test_plate_targets_life_stage_warnings(client: TestClient) -> None:
     assert "day_micros" in plate_data
 
 
-def test_plate_targets_validation_consistency(client: TestClient) -> None:
+def test_plate_targets_validation_consistency(
+    client: TestClient,
+    pro_headers: dict[str, str],
+) -> None:
     """Test that validation rules are consistent between plate and targets."""
     # Test with invalid data that should fail both endpoints
     invalid_payload = {
@@ -265,17 +266,23 @@ def test_plate_targets_validation_consistency(client: TestClient) -> None:
 
     # Both should return 422 for invalid sex
     plate_resp = client.post(
-        "/api/v1/premium/plate", json=invalid_payload, headers={"X-API-Key": "test_key"}
+        "/api/v1/pro/nutrition/plate", json=invalid_payload, headers=pro_headers
     )
     assert plate_resp.status_code == 422
+    assert plate_resp.headers["content-type"].startswith("application/json")
+    assert plate_resp.json()["detail"][0]["loc"] == ["body", "sex"]
+    assert plate_resp.json()["detail"][0]["type"] == "literal_error"
 
     targets_payload = {**invalid_payload, "life_stage": "adult", "lang": "en"}
     targets_resp = client.post(
-        "/api/v1/premium/targets",
+        "/api/v1/pro/nutrition/targets",
         json=targets_payload,
-        headers={"X-API-Key": "test_key"},
+        headers=pro_headers,
     )
     assert targets_resp.status_code == 422
+    assert targets_resp.headers["content-type"].startswith("application/json")
+    assert targets_resp.json()["detail"][0]["loc"] == ["body", "sex"]
+    assert targets_resp.json()["detail"][0]["type"] == "literal_error"
 
 
 def test_plate_targets_api_key_consistency(client: TestClient) -> None:
@@ -290,30 +297,30 @@ def test_plate_targets_api_key_consistency(client: TestClient) -> None:
     }
 
     # Test without API key
-    plate_resp = client.post("/api/v1/premium/plate", json=payload)
-    assert plate_resp.status_code == status.HTTP_403_FORBIDDEN
+    plate_resp = client.post("/api/v1/pro/nutrition/plate", json=payload)
+    assert plate_resp.status_code == status.HTTP_401_UNAUTHORIZED
     assert plate_resp.headers["content-type"].startswith("application/json")
-    assert plate_resp.json() == {"detail": "Invalid API Key"}
+    assert plate_resp.json() == {"detail": "API key required for PRO tier access"}
 
     targets_payload = {**payload, "life_stage": "adult", "lang": "en"}
-    targets_resp = client.post("/api/v1/premium/targets", json=targets_payload)
-    assert targets_resp.status_code == status.HTTP_403_FORBIDDEN
+    targets_resp = client.post("/api/v1/pro/nutrition/targets", json=targets_payload)
+    assert targets_resp.status_code == status.HTTP_401_UNAUTHORIZED
     assert targets_resp.headers["content-type"].startswith("application/json")
-    assert targets_resp.json() == {"detail": "Invalid API Key"}
+    assert targets_resp.json() == {"detail": "API key required for PRO tier access"}
 
     # Test with wrong API key
     plate_resp = client.post(
-        "/api/v1/premium/plate", json=payload, headers={"X-API-Key": "wrong_key"}
+        "/api/v1/pro/nutrition/plate", json=payload, headers={"X-API-Key": "wrong_key"}
     )
     assert plate_resp.status_code == status.HTTP_403_FORBIDDEN
     assert plate_resp.headers["content-type"].startswith("application/json")
-    assert plate_resp.json() == {"detail": "Invalid API Key"}
+    assert plate_resp.json() == {"detail": "API key does not have PRO tier access"}
 
     targets_resp = client.post(
-        "/api/v1/premium/targets",
+        "/api/v1/pro/nutrition/targets",
         json=targets_payload,
         headers={"X-API-Key": "wrong_key"},
     )
     assert targets_resp.status_code == status.HTTP_403_FORBIDDEN
     assert targets_resp.headers["content-type"].startswith("application/json")
-    assert targets_resp.json() == {"detail": "Invalid API Key"}
+    assert targets_resp.json() == {"detail": "API key does not have PRO tier access"}

@@ -19,6 +19,7 @@ from collections.abc import Generator
 import sys
 
 import pytest
+from fastapi.testclient import TestClient
 
 
 class TestPremiumEndpointBlocks:
@@ -36,13 +37,17 @@ class TestPremiumEndpointBlocks:
         request.getfixturevalue("client")
         yield
 
-    def test_premium_bmr_error_conditions(self, client) -> None:
+    def test_premium_bmr_error_conditions(
+        self,
+        client: TestClient,
+        pro_headers: dict[str, str],
+    ) -> None:
         """Тест error conditions в premium BMR (820-836)"""
         # Установить API key для доступа
         # Тест с отсутствующими обязательными полями
         response = client.post(
-            "/api/v1/premium/bmr",
-            headers={"X-API-Key": "test_key"},
+            "/api/v1/pro/nutrition/bmr",
+            headers=pro_headers,
             json={
                 "weight_kg": 70,
                 "height_cm": 170,
@@ -55,8 +60,8 @@ class TestPremiumEndpointBlocks:
 
         # Тест с невалидными значениями
         response = client.post(
-            "/api/v1/premium/bmr",
-            headers={"X-API-Key": "test_key"},
+            "/api/v1/pro/nutrition/bmr",
+            headers=pro_headers,
             json={
                 "weight_kg": -10,  # Негативный вес
                 "height_cm": 170,
@@ -67,14 +72,18 @@ class TestPremiumEndpointBlocks:
         )
         assert response.status_code == 422
 
-    def test_premium_bmr_business_logic(self, client) -> None:
+    def test_premium_bmr_business_logic(
+        self,
+        client: TestClient,
+        pro_headers: dict[str, str],
+    ) -> None:
         """Тест business logic в BMR (854-870)"""
         # Тест с различными activity levels
         activities = ["sedentary", "light", "moderate", "active", "very_active"]
         for activity in activities:
             response = client.post(
-                "/api/v1/premium/bmr",
-                headers={"X-API-Key": "test_key"},
+                "/api/v1/pro/nutrition/bmr",
+                headers=pro_headers,
                 json={
                     "weight_kg": 70,
                     "height_cm": 170,
@@ -89,7 +98,11 @@ class TestPremiumEndpointBlocks:
             assert "bmr" in data
             assert "tdee" in data
 
-    def test_premium_plate_business_logic(self, client) -> None:
+    def test_premium_plate_business_logic(
+        self,
+        client: TestClient,
+        pro_headers: dict[str, str],
+    ) -> None:
         """Тест business logic в Plate (884-895)"""
         # Разные цели и ограничения
         goals = ["weight_loss", "muscle_gain", "maintenance"]
@@ -98,15 +111,17 @@ class TestPremiumEndpointBlocks:
         for goal in goals:
             for restriction in restrictions:
                 response = client.post(
-                    "/api/v1/premium/plate",
+                    "/api/v1/pro/nutrition/plate",
                     json={"goal": goal, "dietary_restrictions": restriction},
-                    headers={"X-API-Key": "test_key"},
+                    headers=pro_headers,
                 )
-                assert response.status_code in [200, 422]
-                if response.status_code == 200:
-                    assert response.headers.get("content-type", "").startswith("application/json")
-                    data = response.json()
-                    assert "plate" in data
+                assert response.status_code == 422
+                assert response.headers["content-type"].startswith("application/json")
+                errors = response.json()["detail"]
+                assert any(
+                    error["loc"] == ["body", "sex"] and error["type"] == "missing"
+                    for error in errors
+                )
 
 
 class TestWeeklyPlanningBlocks:
@@ -226,11 +241,11 @@ class TestPremiumEndpointErrorHandling:
             # Должно вернуть 404 если не реализовано или другой статус
             assert response.status_code in [200, 404, 422, 501]
 
-    def test_api_key_validation_edge_cases(self, client) -> None:
+    def test_api_key_validation_edge_cases(self, client: TestClient) -> None:
         """Тест edge cases для API key validation"""
         # Тест с пустым API ключом
         response = client.post(
-            "/api/v1/premium/bmr",
+            "/api/v1/pro/nutrition/bmr",
             headers={"X-API-Key": ""},
             json={
                 "weight_kg": 70,
@@ -245,7 +260,7 @@ class TestPremiumEndpointErrorHandling:
         # Тест с очень длинным API ключом
         long_key = "x" * 1000
         response = client.post(
-            "/api/v1/premium/bmr",
+            "/api/v1/pro/nutrition/bmr",
             headers={"X-API-Key": long_key},
             json={
                 "weight_kg": 70,

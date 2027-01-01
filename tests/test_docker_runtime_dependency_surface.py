@@ -5,6 +5,7 @@ from functools import lru_cache
 import hashlib
 import json
 from pathlib import Path
+import re
 from typing import Any
 import subprocess
 import traceback
@@ -973,6 +974,8 @@ def _caddy_source_fixture(
     directory: Path, monkeypatch: pytest.MonkeyPatch
 ) -> tuple[bytes, str, bytes]:
     directory.mkdir()
+    modules = json.loads(_CADDY_FIXTURE_MODULES)
+    _synthetic_caddy_inventories(monkeypatch, modules, {row["Path"] for row in modules})
     data = {
         "patch-tool.txt": b"git version 2.52.0\n" + b"a" * 64 + b"  /usr/bin/git\n",
         "inputs.sha256": (
@@ -986,7 +989,10 @@ def _caddy_source_fixture(
         ),
         "module-graph.txt": b"pulseplate.local/caddy-build github.com/go-jose/go-jose/v3@v3.0.5\n",
         "import-graph.txt": _CADDY_FIXTURE_IMPORTS.encode(),
-        "build-module.sha256": b"a" * 64 + b"  go.mod\n" + b"b" * 64 + b"  go.sum\n",
+        "build-module.sha256": (
+            b"70e3c61810f92ab892292b4e0383d5b88c44afc3a89e97ca9c335f0183be1f0c  go.mod\n"
+            b"454e0275f0a0b1dd6e84ed95fffb1a698cb8bdc7f45e2589995422663a41e4e3  go.sum\n"
+        ),
         "build-info.txt": _CADDY_FIXTURE_BINARY,
         "binary.sha256": b"c" * 64 + b"  /go/bin/caddy\n",
     }
@@ -1071,33 +1077,38 @@ def _caddy_source_report() -> dict:
     }
 
 
-@pytest.mark.parametrize(
-    "fault",
-    [
-        None,
-        "missing",
-        "extra",
-        "symlink",
-        "oversized",
-        "tree",
-        "patch",
-        "test-fail",
-        "test-partial",
-        "test-duplicate",
-        "sum",
-        "replace-version",
-        "replace-extra",
-        "replace-path",
-        "replace-mod",
-        "graph-disconnected",
-        "graph-duplicate",
-        "graph-root",
-        "binary",
-        "binary-extra-replace",
-        "binary-sum",
-        "recipe",
-    ],
-)
+_CADDY_SOURCE_REJECTION_DIAGNOSTICS = {
+    "missing": "Caddy source: closed 28 members",
+    "extra": "Caddy source: closed 28 members",
+    "symlink": "Caddy source: regular bounded member",
+    "oversized": "Caddy source: regular bounded member",
+    "tree": "Caddy source: source tree identity",
+    "patch": "Caddy source: patch and consumer identities",
+    "test-fail": "Caddy source: test failure or unsupported event",
+    "test-partial": "Caddy source: complete native test outcomes",
+    "test-duplicate": "Caddy source: complete native test outcomes",
+    "sum": "Caddy source: version-qualified native replacement without fabricated Sum",
+    "replace-version": "Caddy source: version-qualified native replacement without fabricated Sum",
+    "replace-extra": "Caddy source: one replacement",
+    "replace-path": "Caddy source: version-qualified native replacement without fabricated Sum",
+    "replace-mod": "Caddy source: version-qualified native replacement without fabricated Sum",
+    "graph-disconnected": "Caddy source: disconnected target graph member",
+    "graph-duplicate": "Caddy source: import graph identity",
+    "graph-root": "Caddy source: import graph directory",
+    "binary": "Caddy source: binary source binding",
+    "binary-extra-replace": "Caddy source: binary one replacement",
+    "binary-sum": "Caddy source: binary replacement association",
+    "binary-extra-original": "Caddy source: OTel binary module roles",
+    "binary-duplicate-ordinary": "Caddy source: binary duplicate module",
+    "binary-role": "Caddy source: OTel binary module roles",
+    "unreviewed-recipe": "Caddy source: Go 1.26.12 source recipe",
+    "changed-build-lock": "Caddy source: OTel post-replacement locks",
+    "coherent-stale-module": "Caddy OTel selected or linked module inventory differs",
+    "recipe": "Caddy source: pre-replacement verification recipe",
+}
+
+
+@pytest.mark.parametrize("fault", [None, *_CADDY_SOURCE_REJECTION_DIAGNOSTICS])
 def test_caddy_source_carrier_exact_replacement_and_independent_proof(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fault: str | None
 ) -> None:
@@ -1146,7 +1157,7 @@ def test_caddy_source_carrier_exact_replacement_and_independent_proof(
         path = directory / "import-graph.txt"
         value = path.read_text()
         if fault == "graph-disconnected":
-            value += "unused|/usr/local/go/src/unused|\n"
+            value += f"unused|{runtime_surface.CADDY_STDLIB_ROOT}/src/unused|\n"
         elif fault == "graph-duplicate":
             value += value.splitlines()[0] + "\n"
         else:
@@ -1158,8 +1169,51 @@ def test_caddy_source_carrier_exact_replacement_and_independent_proof(
         binary += b"=> /other (devel)\n"
     elif fault == "binary-sum":
         binary = binary.replace(b"v3.0.5\n", b"v3.0.5 h1:invented\n")
+    elif fault == "binary-extra-original":
+        binary += b"dep github.com/go-jose/go-jose/v3 v3.0.5\n"
+    elif fault == "binary-duplicate-ordinary":
+        row = next(
+            line for line in binary.splitlines() if line.startswith(b"\tdep\tgo.step.sm/crypto\t")
+        )
+        binary += row + b"\n"
+    elif fault == "binary-role":
+        binary = binary.replace(b"\tmod\t", b"\tdep\t", 1)
+    elif fault == "unreviewed-recipe":
+        recipe += b"\n"
+    elif fault == "changed-build-lock":
+        path = directory / "build-module.sha256"
+        path.write_bytes(path.read_bytes().replace(b"70e3c618", b"00e3c618"))
+    elif fault == "coherent-stale-module":
+        # All projections describe the same synthetic stale release.
+        rows = json.loads(_CADDY_FIXTURE_MODULES)
+        module = next(row for row in rows if row["Path"] == "go.step.sm/crypto")
+        current_version, current_sum = module["Version"], module["Sum"]
+        stale_version, stale_sum = "v0.80.0", "h1:" + "A" * 43 + "="
+        old_directory = module["Dir"]
+        module.update(
+            Version=stale_version,
+            Sum=stale_sum,
+            Dir=old_directory.replace(current_version, stale_version),
+            GoMod=module["GoMod"].replace(current_version, stale_version),
+            GoModSum="h1:" + "B" * 43 + "=",
+        )
+        module.pop("Time")
+        (directory / "modules.json").write_text("\n".join(json.dumps(row) for row in rows))
+        graph = directory / "import-graph.txt"
+        imports = graph.read_text()
+        assert imports.count(old_directory + "/") == 1
+        graph.write_text(imports.replace(old_directory + "/", module["Dir"] + "/", 1))
+        current_row = f"\tdep\t{module['Path']}\t{current_version}\t{current_sum}\n".encode()
+        stale_row = f"\tdep\t{module['Path']}\t{stale_version}\t{stale_sum}\n".encode()
+        assert binary.count(current_row) == 1
+        binary = binary.replace(current_row, stale_row, 1)
+        (directory / "build-info.txt").write_bytes(binary)
     elif fault == "recipe":
         recipe = recipe.replace(b"go mod verify", b"go mod tidy")
+        # Bind a synthetic recipe to isolate its missing pre-replacement witness.
+        monkeypatch.setattr(
+            runtime_surface, "CADDY_OTEL_RECIPE_SHA256", hashlib.sha256(recipe).hexdigest()
+        )
     if fault is None:
         result = runtime_surface.validate_caddy_source_evidence(
             directory, binary_metadata=binary, binary_sha256=digest, recipe=recipe
@@ -1167,7 +1221,8 @@ def test_caddy_source_carrier_exact_replacement_and_independent_proof(
         assert result["v3_scanner_comparability"] == "UNKNOWN"
         assert set(result["members"]) == runtime_surface.CADDY_BUILD_MEMBERS
     else:
-        with pytest.raises(ValueError):
+        diagnostic = _CADDY_SOURCE_REJECTION_DIAGNOSTICS[fault]
+        with pytest.raises(ValueError, match=f"^{re.escape(diagnostic)}$"):
             runtime_surface.validate_caddy_source_evidence(
                 directory, binary_metadata=binary, binary_sha256=digest, recipe=recipe
             )
@@ -1251,6 +1306,98 @@ def test_caddy_source_report_preserves_unknown_and_rejects_unqualified_findings(
     else:
         with pytest.raises(ValueError):
             runtime_surface.validate_caddy_ci_report("sha256:" + "a" * 64, path, **kwargs)
+    assert path.read_bytes() == original
+
+
+@pytest.mark.parametrize(
+    ("historical", "advisory", "severity"),
+    [
+        (False, "CVE-2026-128085", "UNKNOWN"),
+        (False, "CVE-2026-128085", "LOW"),
+        (False, "CVE-2026-128085", "MEDIUM"),
+        (False, "CVE-2026-128085", "HIGH"),
+        (False, "CVE-2026-128085", "CRITICAL"),
+        (False, "CVE-2026-1280850", "MEDIUM"),
+        (True, "CVE-2026-128085", "MEDIUM"),
+    ],
+)
+def test_caddy_full_report_rejects_exact_otel_advisory_after_rescore(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    historical: bool,
+    advisory: str,
+    severity: str,
+) -> None:
+    directory = tmp_path / "source"
+    binary, digest, recipe = _caddy_source_fixture(directory, monkeypatch)
+    # Use the real module owner of sdk/trace and its selected Go checksum for each recipe.
+    sdk = "go.opentelemetry.io/otel/sdk"
+    if historical:
+        recipe = _fixture_git(
+            Path(__file__).resolve().parents[1],
+            "--no-replace-objects",
+            "-c",
+            "protocol.allow=never",
+            "show",
+            "8573a3f022db1b3599721a2cf26e9d6002ec76e3:frontend/Dockerfile.caddy-spa",
+        )
+        assert hashlib.sha256(recipe).hexdigest() == runtime_surface.CADDY_XNET064_RECIPE_SHA256
+        version, checksum = "v1.46.0", "h1:h5CNQQjEbuQXY/JfZtgt3i7HVFV3aHPO2OAwO2eTYPI="
+    else:
+        assert hashlib.sha256(recipe).hexdigest() == runtime_surface.CADDY_OTEL_RECIPE_SHA256
+        version, checksum = "v1.47.0", "h1:zWXEr4j2lFefG87TU6Yg8a7ngfohIKFZHKp0Hf5hC6I="
+    package_id = sdk + "@" + version
+    location = "/go/pkg/mod/" + package_id
+    modules = json.loads(_CADDY_FIXTURE_MODULES)
+    modules.append({"Path": sdk, "Version": version, "Sum": checksum, "Dir": location})
+    _synthetic_caddy_inventories(monkeypatch, modules, {row["Path"] for row in modules})
+    (directory / "modules.json").write_text("".join(json.dumps(row) + "\n" for row in modules))
+    graph = (directory / "import-graph.txt").read_text().splitlines()
+    graph[0] += f" {sdk}/trace"
+    graph.append(f"{sdk}/trace|{location}/trace|")
+    (directory / "import-graph.txt").write_text("\n".join(graph) + "\n")
+    binary = binary.replace(
+        b"\n\tbuild\t", f"\n\tdep\t{sdk}\t{version}\t{checksum}\n\tbuild\t".encode(), 1
+    )
+    (directory / "build-info.txt").write_bytes(binary)
+    report = _caddy_source_report()
+    target = report["Results"][1]
+    target["Packages"].append({"Name": sdk, "Version": version, "ID": package_id})
+    target["Vulnerabilities"] = [
+        {
+            "VulnerabilityID": advisory,
+            "PkgID": package_id,
+            "PkgName": sdk,
+            "InstalledVersion": version,
+            "Severity": severity,
+            "Status": "affected",
+        }
+    ]
+    path = tmp_path / "report.json"
+    original = json.dumps(report).encode()
+    path.write_bytes(original)
+    image = report["ArtifactName"]
+    monkeypatch.setattr(
+        runtime_surface,
+        "_run_docker",
+        lambda args: subprocess.CompletedProcess(args, 0, image + "\n", ""),
+    )
+    kwargs: dict[str, Any] = {
+        "binary_metadata": binary,
+        "source_evidence": directory,
+        "binary_sha256": digest,
+        "recipe": recipe,
+        "native_exit": 0,
+        "expected_report_sha256": hashlib.sha256(original).hexdigest(),
+    }
+    if not historical and advisory == "CVE-2026-128085":
+        with pytest.raises(ValueError, match="^Caddy full report still contains CVE-2026-128085$"):
+            runtime_surface.validate_caddy_ci_report(image, path, **kwargs)
+    else:
+        decision = runtime_surface.validate_caddy_ci_report(image, path, **kwargs)
+        assert decision["finding_inventory"] == [
+            ("usr/bin/caddy", "lang-pkgs", "gobinary", advisory, package_id, version, severity)
+        ]
     assert path.read_bytes() == original
 
 
@@ -3449,24 +3596,10 @@ def test_caddy062_metadata_rejects_semantically_invalid_final_observations(
         runtime_surface.validate_caddy_xnet062_metadata(caddy062_metadata)
 
 
-@pytest.mark.parametrize(
-    ("fault", "diagnostic"),
-    [
-        ("skip-compress", "requires the compress predecessor"),
-        ("unreviewed-version", "selection or closure differs"),
-        ("extra-change", "selection or closure differs"),
-        ("missing-closure", "selection or closure differs"),
-        ("postget-mod", "post-get go.mod differs"),
-        ("postget-sum", "xnet064 lock transition differs"),
-        ("offline", "online/offline metadata differs"),
-    ],
-)
-def test_caddy064_requires_exact_ordered_solver_transition(
-    caddy062_metadata: Path,
-    monkeypatch: pytest.MonkeyPatch,
-    fault: str,
-    diagnostic: str,
-) -> None:
+@pytest.fixture
+def caddy064_metadata(
+    caddy062_metadata: Path, monkeypatch: pytest.MonkeyPatch
+) -> tuple[Path, dict[str, tuple[str, str]]]:
     base = caddy062_metadata
     # Independent expectations for both the input fixture and the observed solver delta.
     transitions = {
@@ -3526,6 +3659,25 @@ def test_caddy064_requires_exact_ordered_solver_transition(
             for name in runtime_surface.CADDY_XNET064_LOCKS
         },
     )
+    return base, transitions
+
+
+@pytest.mark.parametrize(
+    ("fault", "diagnostic"),
+    [
+        ("skip-compress", "requires the compress predecessor"),
+        ("unreviewed-version", "selection or closure differs"),
+        ("extra-change", "selection or closure differs"),
+        ("missing-closure", "selection or closure differs"),
+        ("postget-mod", "post-get go.mod differs"),
+        ("postget-sum", "xnet064 lock transition differs"),
+        ("offline", "online/offline metadata differs"),
+    ],
+)
+def test_caddy064_requires_exact_ordered_solver_transition(
+    caddy064_metadata: tuple[Path, dict[str, tuple[str, str]]], fault: str, diagnostic: str
+) -> None:
+    base, transitions = caddy064_metadata
     result = runtime_surface.validate_caddy_xnet062_metadata(base, compress=True, xnet064=True)
     assert result["epoch"] == runtime_surface.CADDY_XNET064_METADATA_EPOCH
     delta = {row["path"]: row for row in result["xnet064_delta"]}
@@ -3559,6 +3711,369 @@ def test_caddy064_requires_exact_ordered_solver_transition(
         )
 
 
+_OTEL_FIXTURE_TRANSITIONS = {
+    "go.opentelemetry.io/otel": ("v1.46.0", "v1.47.0"),
+    "go.opentelemetry.io/otel/log": ("v0.22.0", "v1.47.0"),
+    "go.opentelemetry.io/otel/metric": ("v1.46.0", "v1.47.0"),
+    "go.opentelemetry.io/otel/metric/x": ("v0.68.0", "v0.69.0"),
+    "go.opentelemetry.io/otel/sdk": ("v1.46.0", "v1.47.0"),
+    "go.opentelemetry.io/otel/sdk/log": ("v0.22.0", "v1.47.0"),
+    "go.opentelemetry.io/otel/sdk/metric": ("v1.46.0", "v1.47.0"),
+    "go.opentelemetry.io/otel/trace": ("v1.46.0", "v1.47.0"),
+}
+
+
+def _synthetic_caddy_inventories(
+    monkeypatch: pytest.MonkeyPatch, rows: list[dict[str, Any]], linked: set[str]
+) -> None:
+    """Independent miniature graph pins. Mutations below never change these expectations."""
+    ordinary = {
+        row["Path"]: [row["Path"], row["Version"], row.get("Sum")]
+        for row in rows
+        if row["Path"] not in {"pulseplate.local/caddy-build", "github.com/go-jose/go-jose/v3"}
+    }
+    for name, paths in (
+        ("CADDY_OTEL_MODULES_SHA256", set(ordinary)),
+        ("CADDY_OTEL_LINKED_SHA256", set(ordinary) & linked),
+    ):
+        raw = json.dumps([ordinary[path] for path in sorted(paths)], separators=(",", ":"))
+        monkeypatch.setattr(runtime_surface, name, hashlib.sha256(raw.encode()).hexdigest())
+
+
+@pytest.fixture
+def caddy_otel_metadata(
+    caddy064_metadata: tuple[Path, dict[str, tuple[str, str]]], monkeypatch: pytest.MonkeyPatch
+) -> Path:
+    output, _ = caddy064_metadata
+    jose = "github.com/go-jose/go-jose/v3"
+    for phase in ("final", "terminal", "xnet064", "otel"):
+        parent = "xnet064" if phase == "otel" else phase
+        source = output / (parent + "-modules.json")
+        modules = {row["Path"]: row for row in map(json.loads, source.read_text().splitlines())}
+        modules[jose] = {"Path": jose, "Version": "v3.0.5", "Sum": "h1:jose"}
+        for path, (before, after) in _OTEL_FIXTURE_TRANSITIONS.items():
+            modules[path] = {
+                "Path": path,
+                "Version": after if phase == "otel" else before,
+                "Sum": "h1:synthetic",
+            }
+        raw = "".join(json.dumps(row) + "\n" for row in modules.values())
+        for suffix in ("", "-offline"):
+            (output / f"{phase}{suffix}-modules.json").write_text(raw)
+    linked = {jose, *_OTEL_FIXTURE_TRANSITIONS} - {"go.opentelemetry.io/otel/metric/x"}
+    _synthetic_caddy_inventories(monkeypatch, list(modules.values()), linked)
+    packages = [
+        {
+            "ImportPath": "github.com/caddyserver/caddy/v2/cmd/caddy",
+            "Name": "main",
+            "Imports": sorted(linked),
+        },
+        *({"ImportPath": path, "Name": "test", "Module": modules[path]} for path in sorted(linked)),
+    ]
+    for suffix, data in {
+        "go.mod": "otel mod\n",
+        "go.sum": "otel sums\n",
+        "verify.txt": "all modules verified\n",
+        "module-graph.txt": "pulseplate.local/caddy-build go.opentelemetry.io/otel/sdk@v1.47.0\n",
+        "packages.json": "".join(json.dumps(row) + "\n" for row in packages),
+    }.items():
+        (output / ("otel-" + suffix)).write_text(data)
+        (output / ("otel-offline-" + suffix)).write_text(data)
+    (output / "otel-postget-go.mod").write_text("otel mod\n")
+    (output / "otel-postget-go.sum").write_text("otel prior sums\n")
+    monkeypatch.setattr(
+        runtime_surface,
+        "CADDY_OTEL_LOCKS",
+        {
+            name: hashlib.sha256((output / name).read_bytes()).hexdigest()
+            for name in ("otel-go.mod", "otel-go.sum", "otel-postget-go.sum")
+        },
+    )
+    return output
+
+
+@pytest.mark.parametrize(
+    ("fault", "diagnostic"),
+    [
+        ("skip-xnet064", "requires the xnet064 predecessor"),
+        ("postget-go.mod", "OTel lock transition"),
+        ("postget-go.sum", "OTel lock transition"),
+        ("go.mod", "OTel lock transition"),
+        ("go.sum", "OTel lock transition"),
+        ("offline", "online/offline"),
+        ("authored", "OTel selection or closure"),
+        ("missing", "OTel selection or closure"),
+        ("extra", "OTel selection or closure"),
+        ("stale-closure", "OTel selection or closure"),
+        ("stale-owner", "OTel command package module"),
+        ("unlinked", "OTel selected or linked module inventory"),
+        ("changed-sum", "OTel selected or linked module inventory"),
+        ("missing-jose", "OTel command module ownership"),
+    ],
+)
+def test_caddy_otel_requires_exact_action_and_command(
+    caddy_otel_metadata: Path, fault: str, diagnostic: str
+) -> None:
+    output = caddy_otel_metadata
+    result = runtime_surface.validate_caddy_xnet062_metadata(
+        output, compress=True, xnet064=True, otel=True
+    )
+    assert result["epoch"] == "caddy2.11.9-otel147-metadata"
+    delta = result["otel_delta"]
+    assert {
+        row["path"]: (row["before"]["Version"], row["after"]["Version"]) for row in delta
+    } == _OTEL_FIXTURE_TRANSITIONS
+    assert {row["path"] for row in delta if row["class"] == "I_R"} == {
+        "go.opentelemetry.io/otel/sdk",
+        "go.opentelemetry.io/otel/trace",
+        "go.opentelemetry.io/otel/sdk/log",
+    }
+    assert [row["class"] for row in delta].count("C_R_candidate") == 5
+    if fault.startswith("postget-"):
+        (output / ("otel-" + fault)).write_bytes(b"stale\n")
+    elif fault == "offline":
+        (output / "otel-offline-module-graph.txt").write_bytes(b"stale\n")
+    elif fault != "skip-xnet064":
+        for prefix in ("otel-", "otel-offline-"):
+            if fault in {"go.mod", "go.sum"}:
+                (output / (prefix + fault)).write_bytes(b"stale\n")
+                continue
+            package_case = fault in {"stale-owner", "unlinked", "missing-jose"}
+            path = output / (prefix + ("packages.json" if package_case else "modules.json"))
+            rows = [json.loads(line) for line in path.read_text().splitlines()]
+            if package_case:
+                module = (
+                    "github.com/go-jose/go-jose/v3"
+                    if fault == "missing-jose"
+                    else "go.opentelemetry.io/otel/sdk"
+                )
+                row = next(row for row in rows if row["ImportPath"] == module)
+                if fault == "stale-owner":
+                    row["Module"]["Version"] = "v1.46.0"
+                else:
+                    del row["Module"]
+            elif fault == "extra":
+                rows.append({"Path": "extra.invalid/module", "Version": "v1.0.0"})
+            else:
+                target = "go.opentelemetry.io/otel/metric/x"
+                if fault in {"authored", "missing"}:
+                    target = "go.opentelemetry.io/otel/sdk/log"
+                row = next(row for row in rows if row["Path"] == target)
+                if fault == "missing":
+                    rows.remove(row)
+                elif fault == "changed-sum":
+                    row["Sum"] = "h1:other"
+                else:
+                    row["Version"] = _OTEL_FIXTURE_TRANSITIONS[target][0]
+            path.write_text("".join(json.dumps(row) + "\n" for row in rows))
+    with pytest.raises(ValueError, match=diagnostic):
+        runtime_surface.validate_caddy_xnet062_metadata(
+            output, compress=True, xnet064=fault != "skip-xnet064", otel=True
+        )
+
+
+@pytest.mark.parametrize("fault", ["prior", "extra", "alias", "extension", "missing"])
+def test_caddy_otel_replay_budget_is_exclusive(fault: str) -> None:
+    names = [
+        prefix + suffix
+        for prefix in ("otel-", "otel-offline-")
+        for suffix in (
+            "go.mod",
+            "go.sum",
+            "modules.json",
+            "module-graph.txt",
+            "packages.json",
+            "verify.txt",
+        )
+    ] + ["otel-postget-go.mod", "otel-postget-go.sum", "otel-delta.json"]
+    inventory: list[dict[str, Any]] = [{"path": name, "size": 1} for name in names]
+    inventory[0]["size"] = 16 * 1024**2 - 14
+    inventory.append({"path": "xnet064-packages.json", "size": 64 * 1024**2})
+    runtime_surface._caddy_otel_replay_bounds(inventory)
+    if fault == "prior":
+        inventory[-1]["size"] += 1
+        inventory[0]["size"] -= 1
+    elif fault == "extension":
+        inventory[-1]["size"] -= 1
+        inventory[0]["size"] += 1
+    elif fault == "extra":
+        inventory[0]["size"] -= 1
+        inventory.append({"path": "otel-extra", "size": 1})
+    elif fault == "alias":
+        inventory[1]["path"] = "otel-alias"
+    else:
+        inventory.pop(1)
+    with pytest.raises(ValueError, match="OTel replay members or byte limits"):
+        runtime_surface._caddy_otel_replay_bounds(inventory)
+
+
+@pytest.mark.parametrize(
+    ("fault", "diagnostic"),
+    [
+        (None, None),
+        ("historical", None),
+        ("old-status", "declared_data_value"),
+        ("old-action", "declared_data_value"),
+        ("missing-offline", "native replay"),
+        ("wrong-prior", "historical selected-source profile"),
+        ("wrong-extension", "reviewed selected-source profile"),
+        ("delta", "retained transition"),
+    ],
+)
+def test_caddy_otel_prebuild_preserves_exact_predecessor_and_dual_replay(
+    caddy_otel_metadata: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    fault: str | None,
+    diagnostic: str | None,
+) -> None:
+    import shutil
+    import time
+
+    from scripts.ci.prometheus_source_image import (
+        QualificationError,
+        canonical_data,
+        tree_inventory,
+    )
+
+    historical = fault == "historical"
+    recipe = (
+        runtime_surface.CADDY_XNET064_RECIPE_SHA256
+        if historical
+        else runtime_surface.CADDY_OTEL_RECIPE_SHA256
+    )
+    head = "a" * 40
+    inputs: dict[str, dict[str, object]] = {"frontend/Dockerfile.caddy-spa": {"sha256": recipe}}
+    repository = "Katsiarynakavaleuskaya/PulsePlate"
+    state = {
+        "mode": "build",
+        "repository": repository,
+        "repository_id": 1043311030,
+        "current_head": head,
+        "current_run_id": 73,
+        "current_run_attempt": 1,
+        "inputs": inputs,
+    }
+    (tmp_path / "caddy-admission").mkdir()
+    (tmp_path / "caddy-admission/admission.json").write_bytes(canonical_data(state))
+    for key, value in {
+        "GITHUB_EVENT_NAME": "workflow_dispatch",
+        "CADDY_ACTION": "candidate-D",
+        "GITHUB_REPOSITORY": repository,
+        "GITHUB_REPOSITORY_ID": "1043311030",
+        "GITHUB_REF": "refs/heads/codex/dependency-alertmanager-remediation",
+        "GITHUB_SHA": head,
+        "GITHUB_RUN_ATTEMPT": "1",
+        "GITHUB_RUN_ID": "73",
+    }.items():
+        monkeypatch.setenv(key, value)
+    # Independent projections of this small fixture at each successive transition.
+    for key, value in {
+        "CADDY_XNET064_BEFORE_COMPRESS_SHA256": "f8bca1a074a7c9b5f9b28496c9866c63128364427f2a60323c07134b2ac8f5b7",  # pragma: allowlist secret - synthetic profile
+        "CADDY_XNET064_BEFORE_GET_SHA256": "7d04384511ae04d8c3497283b9bb0ab9d395731d92d54b6e7887cb59840567d8",  # pragma: allowlist secret - synthetic profile
+        "CADDY_XNET064_PROFILE_SHA256": "bbac5eb0e2fc134387531b82b6a52fd84202a3847a4dc1f62994e1eec02a3c19",  # pragma: allowlist secret - synthetic profile
+        "CADDY_OTEL_PROFILE_SHA256": "5189becb173715f72961d339360e03e29fcc807d9db32e23a6537d2f0ebbc545",  # pragma: allowlist secret - synthetic profile
+    }.items():
+        monkeypatch.setattr(runtime_surface, key, value)
+    base = caddy_otel_metadata
+    for name in (
+        "alpine-release.txt",
+        "compiler-version.txt",
+        "incumbent-postget-go.mod",
+        "incumbent-postget-go.sum",
+        "module-derivation.patch",
+        "post-get-go.mod",
+        "post-get-go.sum",
+    ):
+        (base / name).write_text(name + "\n")
+    if fault in {"wrong-prior", "wrong-extension"}:
+        phase = "xnet064" if fault == "wrong-prior" else "otel"
+        for suffix in ("", "-offline"):
+            (base / f"{phase}{suffix}-module-graph.txt").write_text("a b\n")
+    result = runtime_surface.validate_caddy_xnet062_metadata(
+        base, compress=True, xnet064=True, otel=not historical
+    )
+    for name, rows in result.items():
+        if name.endswith("_delta"):
+            (base / (name.replace("_", "-") + ".json")).write_bytes(canonical_data(rows))
+    if fault == "delta":
+        (base / "otel-delta.json").write_bytes(b"[]")
+    work = tmp_path / "caddy-xnet062-metadata"
+    for lane in ("a", "b"):
+        shutil.copytree(
+            base,
+            work / lane / "output",
+            ignore=shutil.ignore_patterns("otel-*") if historical else None,
+        )
+    inventory = tree_inventory(work / "a/output")
+    assert len(inventory) == (69 if historical else 84)
+    phases = ["incumbent", "final", "terminal", "xnet064"]
+    if not historical:
+        phases.append("otel")
+    channels = ["compiler-native-version.stdout"] + [
+        f"{lane}-{phase}-{network}-native.stdout"
+        for lane in ("a", "b")
+        for phase in phases
+        for network in ("online", "offline")
+    ]
+    if fault == "missing-offline":
+        channels.remove("b-otel-offline-native.stdout")
+    native = [
+        {
+            "stdout": channel,
+            "argv": ["docker", "--config", "config", "start", "--attach", f"{i:064x}"],
+            "exit": 0,
+            "failure": None,
+        }
+        for i, channel in enumerate(channels, 1)
+    ]
+    native.append(
+        {
+            "stdout": "cleanup-absence.stdout",
+            "argv": ["docker", "ps"],
+            "exit": 0,
+            "failure": None,
+        }
+    )
+    report = {
+        "status": (
+            "observed_xnet064_metadata_only"
+            if historical or fault == "old-status"
+            else "observed_otel147_metadata_only"
+        ),
+        "failure": None,
+        "go_build_invocations": 0,
+        "authored_action": (
+            "golang.org/x/net@v0.64.0"
+            if historical or fault == "old-action"
+            else "go.opentelemetry.io/otel/sdk@v1.47.0 go.opentelemetry.io/otel/trace@v1.47.0 "
+            "go.opentelemetry.io/otel/sdk/log@v1.47.0"
+        ),
+        "source_head": head,
+        "run_id": 73,
+        "run_attempt": 1,
+        "recipe_sha256": recipe,
+        "compiler_platform": {
+            "digest": "sha256:0a48824ab1969e2aa9fe82800d3961847b8795220ed8ca0bf1c25fcbc3c9fa89",
+        },
+        "compiler_go_version_sha256": "16786534b3f9b86388a2a8cec9bd30656ede36985087ac7cacede25b2456272c",  # pragma: allowlist secret - public Go version digest
+        "compiler_scan": {"Secrets_fields_absent": 1},
+        "native_commands": native,
+        "derivations": {"a": result, "b": result},
+    }
+    raw = canonical_data(report)
+    (work / "evidence").mkdir()
+    (work / "evidence/qualification.json").write_bytes(raw)
+    binding = canonical_data([hashlib.sha256(raw).hexdigest(), inventory])
+    monkeypatch.setenv("CADDY_METADATA_BINDING", hashlib.sha256(binding).hexdigest())
+    deadline = time.monotonic() + 30
+    if diagnostic is None:
+        assert runtime_surface.validate_caddy_prebuild(tmp_path, inputs, head, deadline) == state
+    else:
+        with pytest.raises((ValueError, QualificationError), match=diagnostic):
+            runtime_surface.validate_caddy_prebuild(tmp_path, inputs, head, deadline)
+
+
 def test_caddy064_recipe_and_workflow_preserve_ordered_predecessors() -> None:
     import re
 
@@ -3576,7 +4091,10 @@ def test_caddy064_recipe_and_workflow_preserve_ordered_predecessors() -> None:
         "golang.org/x/net@v0.62.0",
         "github.com/klauspost/compress@v1.20.2",
         "golang.org/x/net@v0.64.0",
+        "go.opentelemetry.io/otel/sdk@v1.47.0 go.opentelemetry.io/otel/trace@v1.47.0 "
+        "go.opentelemetry.io/otel/sdk/log@v1.47.0",
     ]
+    assert gets[-1] == runtime_surface.CADDY_OTEL_ACTION
     workflow = (root / ".github/workflows/frontend-ci.yml").read_text()
     assert "options: [contract, xnet062-metadata, candidate-D]" in workflow
     assert 'phases = [("incumbent", seed), ("final", advance)]' in workflow
@@ -3585,10 +4103,14 @@ def test_caddy064_recipe_and_workflow_preserve_ordered_predecessors() -> None:
         < workflow.index("if go get golang.org/x/net@v0.64.0; then")
         < workflow.index("cmp go.mod /output/xnet064-postget-go.mod")
         < workflow.index('phases.append(("xnet064", xnet064_advance))')
+        < workflow.index("if go get " + gets[-1] + "; then")
+        < workflow.index("cmp go.mod /output/otel-postget-go.mod")
+        < workflow.index('phases.append(("otel", otel_advance))')
     )
     assert 'locks["xnet064-postget-go.sum"]' in workflow
     assert 'locks["xnet064-go.sum"]' in workflow
     assert 'selected_phase = "xnet064"' in workflow
+    assert 'selected_phase = "otel"' in workflow
     assert "for phase, online_script in phases:" in workflow
     assert "for offline in (False, True)" in workflow
     assert '"caddy_retained_incumbent_before_new_get"' in workflow
@@ -3637,9 +4159,15 @@ def test_caddy062_current_generated_metadata_bindings_match_exact_observed_DATA(
     assert (
         hashlib.sha256(recipe.read_bytes()).hexdigest()
         == (
-            "d6d4403f1a74d06e46fb8f2e8f5001f9cd1cdfc391f6c88c2a6b54aa9e4fc4a8"  # pragma: allowlist secret - public Dockerfile checksum
+            "54abb4fcbf07a9068099555969f5afc1fb0b6f2dcade7237b204e10a079e4ddc"  # pragma: allowlist secret - public Dockerfile checksum
         )
-        == runtime_surface.CADDY_XNET064_RECIPE_SHA256
+        == runtime_surface.CADDY_OTEL_RECIPE_SHA256
+    )
+    assert runtime_surface.CADDY_XNET064_RECIPE_SHA256 == (
+        "d6d4403f1a74d06e46fb8f2e8f5001f9cd1cdfc391f6c88c2a6b54aa9e4fc4a8"  # pragma: allowlist secret - historical Dockerfile checksum
+    )
+    assert runtime_surface.caddy_metadata_requires_compress(
+        runtime_surface.CADDY_OTEL_RECIPE_SHA256
     )
     assert runtime_surface.caddy_metadata_requires_compress(
         runtime_surface.CADDY_XNET064_RECIPE_SHA256
@@ -3671,6 +4199,7 @@ def test_caddy062_current_generated_metadata_bindings_match_exact_observed_DATA(
         "aliased-lane",
         "partial-lock",
         "extra-member",
+        "legacy-limit",
         "one-wrong",
         "equal-wrong",
         "equal-package-replacement",
@@ -4020,6 +4549,9 @@ def test_caddy062_charge_step_requires_independently_reviewed_same_run_outputs(
         (right / "final-go.sum").unlink()
     if fault == "extra-member":
         (right / "extra").touch()
+    if fault == "legacy-limit":
+        with (right / "alpine-release.txt").open("wb") as member:
+            member.truncate(64 * 1024**2 + 1)
     order = []
 
     @contextmanager
@@ -4131,6 +4663,7 @@ def test_caddy062_charge_step_requires_independently_reviewed_same_run_outputs(
         assert not context.exists()
     else:
         message = {
+            "legacy-limit": "^tree_size_bound$",
             "equal-wrong": "reviewed selected-source profile differs",
             "equal-package-replacement": "reviewed selected-source profile differs",
             "old-recipe": "^declared_data_value$",
@@ -4387,11 +4920,11 @@ def _repair_subject_fixture() -> tuple[dict[str, str], dict[str, Any]]:
         selected = active
         qualification, support = "901/1901", "902/1902"
     else:
-        # The original publisher-repair fixtures predate the compress transition.
+        # Keep the original 0.34.2 receipts in these simulated histories.
+        # Check later producers with the reader's existing epoch selector.
         assert (
             active == fetch._ALERT_HISTORICAL_0342
-            or fetch._alertmanager_compress_source(active)
-            or fetch._alertmanager_xnet064_source(active)
+            or fetch._alertmanager_repair_epoch(active) is not None
         )
         selected = fetch._ALERT_HISTORICAL_0342
         qualification, support = "43808505545/14199242996", "43810186398/14200227448"
@@ -5365,6 +5898,12 @@ def test_repair_native_wire_precision_and_fixed_dispatch_vector() -> None:
     [
         (None, 4),
         ("forward", 6),
+        ("source-forward", 6),
+        ("source-repeated", 6),
+        ("source-changed-field", 4),
+        ("source-reordered", 4),
+        ("source-backward", 4),
+        ("source-extra-filter", 4),
         ("time-only", 6),
         ("repeated", 6),
         ("backward", 4),
@@ -5385,6 +5924,11 @@ def test_caddy_complete_two_page_workflow_lifecycle_evidence(
         if fault != "jobs"
         else "/actions/runs/1/jobs?filter=all"
     )
+    if fault and fault.startswith("source-"):
+        path = "/actions/workflows/frontend-ci.yml/runs?head_sha=" + "1" * 40
+        fault = fault.removeprefix("source-")
+        if fault == "extra-filter":
+            path += "&branch=other"
     key = "jobs" if fault == "jobs" else "workflow_runs"
     initial = [
         {
@@ -5435,6 +5979,142 @@ def test_caddy_complete_two_page_workflow_lifecycle_evidence(
         with pytest.raises(ValueError, match="Caddy API same-count inventory replacement"):
             runtime_surface.caddy_stable_pages(read, path, key, lambda _: 1)
     assert len(reads) == queries
+
+
+@pytest.mark.parametrize("growth_at", [1, 2, 3])
+@pytest.mark.parametrize(
+    "fault",
+    [
+        None,
+        "new-workflow",
+        "new-repo",
+        "wrong-order",
+        "replaced-old-run",
+        "incomplete-page",
+        "duplicate",
+        "fragment-drift",
+        "unstable-recheck",
+        "second-growth",
+        "source-growth",
+        "jobs",
+    ],
+)
+def test_caddy_history_restart_requires_two_complete_unchanged_reads(
+    growth_at: int, fault: str | None
+) -> None:
+    """A competing run can move the page boundary before either traversal finishes."""
+    from copy import deepcopy
+
+    def run(number: int) -> dict[str, Any]:
+        return {
+            "id": number + 7000,
+            "run_number": number,
+            "workflow_id": 196310935,
+            "repository": {"id": 1043311030, "full_name": "Katsiarynakavaleuskaya/PulsePlate"},
+            "path": ".github/workflows/frontend-ci.yml",
+            "head_sha": "c" * 40,
+            "status": "in_progress",
+            "conclusion": None,
+            "updated_at": "2026-12-19T10:12:00Z",
+        }
+
+    original = [run(i) for i in range(145, 0, -1)]
+    current = [run(147), run(146), *deepcopy(original)]
+    if fault == "new-workflow":
+        current[0]["workflow_id"] += 1
+    elif fault == "new-repo":
+        current[0]["repository"]["id"] += 1
+    elif fault == "wrong-order":
+        current[0], current[1] = current[1], current[0]
+    elif fault == "replaced-old-run":
+        current[23]["head_sha"] = "d" * 40
+    elif fault == "duplicate":
+        current[1]["id"] = current[0]["id"]
+    history = runtime_surface.CADDY_RUN_HISTORY_PATH
+    path = "/actions/runs/81/jobs?filter=all" if fault == "jobs" else history
+    if fault == "source-growth":
+        path = "/actions/workflows/frontend-ci.yml/runs?head_sha=" + "c" * 40
+    key = "jobs" if fault == "jobs" else "workflow_runs"
+    reads: list[str] = []
+    budget: list[float] = []
+    expected = 8 if growth_at == 3 else 6
+
+    def remaining(value: float) -> float:
+        budget.append(value)
+        return 5.0
+
+    def read(endpoint: str) -> dict[str, Any]:
+        index = len(reads)
+        assert index < expected
+        page = index % 2 + 1
+        assert endpoint == f"{path}&per_page=100&page={page}"
+        reads.append(endpoint)
+        all_rows = original if index < growth_at else current
+        if fault == "second-growth" and index > growth_at:
+            all_rows = [run(148), *current]
+        rows = deepcopy(all_rows[(page - 1) * 100 : page * 100])
+        if fault == "incomplete-page" and index == growth_at:
+            rows.pop()
+        if fault == "fragment-drift" and index == growth_at:
+            rows[10]["head_sha"] = "e" * 40
+        if fault == "unstable-recheck" and index == expected - 1:
+            rows[5]["status"] = "completed"
+            rows[5]["conclusion"] = "success"
+        return {"total_count": len(all_rows), key: rows}
+
+    if fault is None:
+        assert runtime_surface.caddy_stable_pages(read, path, key, remaining) == current
+        assert len(reads) == expected
+    else:
+        with pytest.raises(ValueError, match="Caddy (API|duplicate)"):
+            runtime_surface.caddy_stable_pages(read, path, key, remaining)
+    assert budget == [1] * len(reads)
+
+
+@pytest.mark.parametrize("interrupted_pass", [0, 1])
+@pytest.mark.parametrize("regression", ["clock", "status"])
+def test_caddy_prepend_rejects_intermediate_regression_in_overlapping_rows(
+    interrupted_pass: int, regression: str
+) -> None:
+    """Two later matching reads cannot repair a backwards observation at a page break."""
+    from copy import deepcopy
+
+    old = [
+        {
+            "id": 7000 + number,
+            "run_number": number,
+            "workflow_id": 196310935,
+            "repository": {"id": 1043311030, "full_name": "Katsiarynakavaleuskaya/PulsePlate"},
+            "path": ".github/workflows/frontend-ci.yml",
+            "head_sha": "a" * 40,
+            "status": "completed",
+            "conclusion": "success",
+            "updated_at": "2026-12-19T10:12:00Z",
+        }
+        for number in range(145, 0, -1)
+    ]
+    new = [dict(old[0], run_number=146, id=7146), *old]
+    reads: list[str] = []
+
+    def read(endpoint: str) -> dict[str, Any]:
+        attempt, page = divmod(len(reads), 2)
+        reads.append(endpoint)
+        if (attempt, page) < (interrupted_pass, 1):
+            return {"total_count": len(old), "workflow_runs": old[page * 100 : (page + 1) * 100]}
+        rows = deepcopy(new[page * 100 : (page + 1) * 100])
+        if (attempt, page) == (interrupted_pass, 1):
+            assert rows[0] == old[99]
+            if regression == "status":
+                rows[0].update(status="in_progress", conclusion=None)
+            else:
+                rows[0]["updated_at"] = "2026-12-19T10:11:59Z"
+        return {"total_count": len(new), "workflow_runs": rows}
+
+    with pytest.raises(ValueError, match="Caddy API history overlap changed"):
+        runtime_surface.caddy_stable_pages(
+            read, runtime_surface.CADDY_RUN_HISTORY_PATH, "workflow_runs", lambda _: 1
+        )
+    assert len(reads) == 2 * (interrupted_pass + 1)
 
 
 @pytest.mark.parametrize(
@@ -5974,6 +6654,363 @@ def _publisher_git_fixture_objects(
         return oid
 
     return endpoints, blob, node
+
+
+@pytest.mark.parametrize(
+    "event_kind,variant,diagnostic",
+    [
+        ("workflow_dispatch", "source", None),
+        ("workflow_dispatch", "rename", None),
+        ("pull_request", "rename", None),
+        ("push", "rename", None),
+        ("workflow_dispatch", "rename-same", "caddy_frontend_rename"),
+        ("workflow_dispatch", "rename-missing", "caddy_frontend_rename"),
+        ("workflow_dispatch", "rename-collision", "caddy_frontend_rename"),
+        ("workflow_dispatch", "rename-duplicate", "caddy_frontend_rename"),
+        ("workflow_dispatch", "rename-generated", "caddy_frontend_rename"),
+        ("workflow_dispatch", "rename-target", "caddy_frontend_rename"),
+        ("workflow_dispatch", "rename-count", "caddy_frontend_files"),
+        ("workflow_dispatch", "rename-kept", "caddy_frontend_files"),
+        ("workflow_dispatch", "rename-executable", "caddy_frontend_regular_delta"),
+        ("workflow_dispatch", "rename-symlink", "publisher_repair_complete_maintenance_delta"),
+        ("workflow_dispatch", "lint", None),
+        ("workflow_dispatch", "lint-followup", None),
+        ("pull_request", "lint-followup", None),
+        ("push", "lint-followup", None),
+        ("workflow_dispatch", "lint-followup-other", "caddy_frontend_workflow_delta"),
+        ("workflow_dispatch", "new-base", None),
+        ("workflow_dispatch", "sync", None),
+        ("pull_request", "sync", None),
+        ("workflow_dispatch", "sync-unmapped", None),
+        ("pull_request", "sync-add", None),
+        ("pull_request", "sync-reseal", None),
+        ("push", "sync-reseal", None),
+        ("workflow_dispatch", "sync-twice", None),
+        ("pull_request", "sync-twice-reseal", None),
+        ("push", "sync-twice-reseal", None),
+        ("workflow_dispatch", "sync-twice-tamper", "caddy_frontend_mapping"),
+        ("workflow_dispatch", "sync-twice-base", "caddy_frontend_mapping"),
+        ("workflow_dispatch", "sync-twice-duplicate", "caddy_frontend_base_advance"),
+        ("workflow_dispatch", "sync-twice-missing", "caddy_frontend_base_advance"),
+        ("workflow_dispatch", "sync-reseal", "caddy_frontend_dispatch"),
+        ("workflow_dispatch", "sync-tamper", "caddy_frontend_mapping"),
+        ("workflow_dispatch", "sync-drop", "caddy_frontend_mapping"),
+        ("workflow_dispatch", "sync-other-parent", "caddy_frontend_mapping"),
+        ("workflow_dispatch", "sync-redundant", "caddy_frontend_base_advance"),
+        ("workflow_dispatch", "sync-old-mixed", "publisher_repair_complete_maintenance_delta"),
+        ("pull_request", "sync-mixed", "publisher_repair_complete_maintenance_delta"),
+        ("pull_request", "sync-extra", "caddy_frontend_mapping"),
+        ("pull_request", "source", None),
+        ("pull_request", "mapping", None),
+        ("push", "mapping", None),
+        ("push", "source", None),
+        ("push", "different-tree", "declared_data"),
+        ("push", "different-parent", "caddy_frontend_squash"),
+        ("push", "association", "declared_data"),
+        ("push", "fork", "caddy_frontend_repository"),
+        ("pull_request", "workflow-sha", "declared_data"),
+        ("pull_request", "raw-head", "caddy_frontend_merge"),
+        ("pull_request", "wrong-merge-parent", "declared_data"),
+        ("pull_request", "head-drift", "declared_data"),
+        ("pull_request", "stale-event", "declared_data"),
+        ("pull_request", "stale-main", "publisher_repair_live_base"),
+        ("workflow_dispatch", "stale-main", "publisher_repair_live_base"),
+        ("workflow_dispatch", "wrong-sender", "owner's exact frozen source"),
+        ("workflow_dispatch", "mapping", "caddy_frontend_dispatch"),
+        ("workflow_dispatch", "bad-mapping", "publisher_repair_complete_maintenance_delta"),
+        ("workflow_dispatch", "symlink", "publisher_repair_complete_maintenance_delta"),
+        ("workflow_dispatch", "generated", "caddy_frontend_files"),
+        ("workflow_dispatch", "protected", "caddy_frontend_files"),
+        ("workflow_dispatch", "missing", "caddy_frontend_files"),
+        ("workflow_dispatch", "unlisted", "publisher_repair_complete_maintenance_delta"),
+        ("workflow_dispatch", "extra-job", "caddy_frontend_workflow_delta"),
+        ("workflow_dispatch", "expression", "caddy_frontend_workflow_delta"),
+        ("workflow_dispatch", "tab", "caddy_frontend_workflow_delta"),
+        ("workflow_dispatch", "caddy-job", "caddy_frontend_workflow_delta"),
+        ("workflow_dispatch", "other-script", "caddy_frontend_lint_script"),
+        ("workflow_dispatch", "missing-step", "caddy_frontend_workflow_delta"),
+    ],
+)
+def test_caddy_frontend_source_binding(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    event_kind: str,
+    variant: str,
+    diagnostic: str | None,
+) -> None:
+    from scripts.ci.prometheus_source_image import QualificationError
+
+    api, _, node = _publisher_git_fixture_objects(None)
+    workflow, package = ".github/workflows/frontend-ci.yml", "frontend/package.json"
+    number, branch = 8021, "fixture/frontend"
+    mapping = f"docs/review/PR_{number}_FIXED_MAPPING.md"
+    # An independently frozen control excerpt keeps both sides testable after lint lands.
+    vitest = b"      - name: Run vitest suite\n"
+    lint_step = b"      - name: Lint complete frontend source\n        run: npm run lint\n\n"
+    anchor = b'    "lint:foundation": '
+    lint_command = b'    "lint": "eslint --config eslint.config.js \\"src/**/*.{ts,tsx}\\" --max-warnings=0",\n'
+    first = b'          mkfifo_binary="$(command -v mkfifo)"\n'
+    template = (
+        b"jobs:\n  build-and-test:\n    steps:\n"
+        b"      - name: Verify foundation ESLint native controls\n"
+        b'        env:\n          ESLINT_CONTROL_TIMEOUT_MS: "15000"\n        run: |\n'
+        b"          set -euo pipefail\n" + first + b"          node - <<'NODE'\n          NODE\n\n"
+        b"      - name: Setup environment variables\n        run: echo setup\n"
+        + vitest
+        + b"        run: npm run test\n  caddy-contract:\n    name: caddy-contract\n"
+    )
+    manifest = b'{\n  "scripts": {\n    "lint:foundation": "eslint"\n  }\n}\n'
+    if variant.startswith("lint-followup"):
+        template = template.replace(vitest, lint_step + vitest)
+        manifest = manifest.replace(anchor, lint_command + anchor)
+    existing = {
+        workflow: ("100644", template),
+        package: ("100644", manifest),
+        "frontend/src/App.tsx": ("100644", b"export const x = 0"),
+        "scripts/verify_premium_alias_telemetry.py": ("100644", b"checkpoint"),
+    }
+    base = node(None, existing, "advanced main" if variant == "new-base" else "main")
+    changed = {
+        "frontend/src/App.tsx": ("100644", b"export const x = 1"),
+        "frontend/src/api/fixture.test.ts": ("100644", b"export const y = 2"),
+    }
+    if variant in {
+        "lint",
+        "tab",
+        "expression",
+        "caddy-job",
+        "other-script",
+        "extra-job",
+        "missing-step",
+    }:
+        script = {
+            "extra-job": b"      - run: echo wrong\n",
+            "expression": b"          echo ${{ github.token }}\n",
+            "tab": b"         \tbad indentation\n",
+        }.get(variant, b'          git_binary="$(command -v git)"\n')
+        raw = template.replace(first, first + script)
+        if variant != "missing-step":
+            raw = raw.replace(vitest, lint_step + vitest)
+        if variant == "caddy-job":
+            raw = raw.replace(b"  caddy-contract:\n", b"  caddy-contract:\n    name: altered\n")
+        if variant == "other-script":
+            lint_command += b'    "postlint": "exit 0",\n'
+        changed[workflow] = ("100644", raw)
+        changed[package] = ("100644", existing[package][1].replace(anchor, lint_command + anchor))
+    if variant.startswith("lint-followup"):
+        updated = template.replace(first, first + b"          echo control\n")
+        if variant.endswith("-other"):
+            updated = updated.replace(b"echo setup", b"echo changed")
+        changed = {workflow: ("100644", updated)}
+    if variant in {"generated", "protected", "symlink"}:
+        path = {
+            "generated": "frontend/src/api/schema.ts",
+            "protected": "frontend/Dockerfile.caddy-spa",
+            "symlink": "frontend/src/link.ts",
+        }[variant]
+        changed[path] = ("120000" if variant == "symlink" else "100644", b"other")
+    tree = {**existing, **changed}
+    previous = "frontend/src/App.tsx"
+    if variant.startswith("rename"):
+        target = "frontend/src/View.tsx" if variant != "rename-target" else ".secrets.baseline"
+        del changed[previous]
+        mode = {"rename-executable": "100755", "rename-symlink": "120000"}.get(variant, "100644")
+        changed[target] = tree[target] = (mode, existing[previous][1])
+        if variant == "rename-kept":
+            tree[previous] = existing[previous]
+        else:
+            del tree[previous]
+    if variant == "unlisted":
+        tree[".github/workflows/cd.yml"] = ("100644", b"unlisted")
+    material = head = node(base, tree, "authored source")
+    commits = [{"sha": material, "parents": [{"sha": base}]}]
+    if variant.startswith("sync"):
+        predecessor = base
+        original = material
+        if variant != "sync-redundant":
+            existing["main-only.txt"] = ("100644", b"advance")
+            base = node(predecessor, existing, "advanced main")
+        if variant == "sync-old-mixed":
+            changed["frontend/src/App.tsx"] = tree["frontend/src/App.tsx"] = ("100644", b"mixed")
+        previous = original
+        if variant not in {"sync-unmapped", "sync-add"}:
+            changed[mapping] = tree[mapping] = ("100644", b"original mapping")
+            previous = node(original, tree, "original closeout")
+            commits.append({"sha": previous, "parents": [{"sha": original}]})
+        api[f"/compare/{base}...{previous}"] = {
+            "status": "ahead" if variant == "sync-redundant" else "diverged",
+            "merge_base_commit": {"sha": predecessor},
+            "base_commit": {"sha": base},
+            "behind_by": int(predecessor != base),
+            "ahead_by": len(commits),
+            "commits": list(commits),
+            "total_commits": len(commits),
+        }
+        tree = {**existing, **changed}
+        if variant in {"sync-tamper", "sync-twice-tamper"}:
+            changed[mapping] = tree[mapping] = ("100644", b"altered during sync")
+        if variant == "sync-drop":
+            del tree[mapping], changed[mapping]
+        second = predecessor if variant == "sync-other-parent" else base
+        material = head = node(previous, tree, "sync main", second)
+        commits.append({"sha": material, "parents": [{"sha": previous}, {"sha": second}]})
+        if variant.startswith("sync-twice"):
+            changed[mapping] = tree[mapping] = ("100644", b"first refreshed mapping")
+            previous = node(material, tree, "closeout after first advance")
+            commits.append({"sha": previous, "parents": [{"sha": material}]})
+            first_base = base
+            existing["main-only.txt"] = ("100644", b"another advance")
+            base = node(first_base, existing, "second main advance")
+            inventory = list(commits)
+            if variant == "sync-twice-duplicate":
+                inventory[0] = inventory[1]
+            if variant == "sync-twice-missing":
+                inventory.pop(0)
+            api[f"/compare/{base}...{previous}"] = {
+                "status": "diverged",
+                "merge_base_commit": {
+                    "sha": predecessor if variant == "sync-twice-base" else first_base
+                },
+                "base_commit": {"sha": base},
+                "behind_by": 1,
+                "ahead_by": len(commits),
+                "commits": inventory,
+                "total_commits": len(commits),
+            }
+            tree = {**existing, **changed}
+            material = head = node(previous, tree, "second sync", base)
+            commits.append({"sha": material, "parents": [{"sha": previous}, {"sha": base}]})
+        if variant in {"sync-reseal", "sync-add", "sync-mixed", "sync-extra", "sync-twice-reseal"}:
+            changed[mapping] = tree[mapping] = ("100644", b"new mapping")
+            if variant == "sync-mixed":
+                tree["frontend/src/App.tsx"] = ("100644", b"mixed into new closeout")
+            head = node(material, tree, "new closeout")
+            if variant == "sync-extra":
+                tree[mapping] = ("100644", b"third mapping")
+                head = node(head, tree, "extra closeout")
+    if variant in {"mapping", "bad-mapping"}:
+        changed[mapping] = tree[mapping] = ("100644", b"mapping")
+        if variant == "bad-mapping":
+            tree["frontend/src/App.tsx"] = ("100644", b"new source")
+        head = node(material, tree, "mapping")
+    rows = [
+        {"filename": path, "status": "modified" if path in existing else "added"}
+        for path in changed
+    ]
+    if variant.startswith("rename"):
+        renamed = next(row for row in rows if row["filename"] == target)
+        renamed.update(status="renamed", previous_filename=previous)
+        if variant == "rename-missing":
+            del renamed["previous_filename"]
+        elif variant == "rename-duplicate":
+            rows.append({**renamed, "filename": "frontend/src/Other.ts"})
+        elif variant in {"rename-generated", "rename-same", "rename-collision"}:
+            renamed["previous_filename"] = {
+                "rename-generated": "frontend/src/api/schema.ts",
+                "rename-same": target,
+                "rename-collision": "frontend/src/api/fixture.test.ts",
+            }[variant]
+    api[f"/pulls/{number}/files?per_page=100&page=1"] = rows
+    pushed = event_kind == "push"
+    squash = node(
+        material if variant == "different-parent" else base,
+        existing if variant == "different-tree" else tree,
+        "squash",
+    )
+    selected = squash if pushed else head
+    repo: dict[str, Any] = {"id": 1043311030, "full_name": runtime_surface.CADDY_REPOSITORY}
+    pr: dict[str, Any] = {
+        "number": number,
+        "state": "closed" if pushed else "open",
+        "merged": pushed,
+        "merge_commit_sha": squash,
+        "head": {
+            "sha": head,
+            "ref": branch,
+            "repo": {**repo, "id": 42} if variant == "fork" else repo,
+        },
+        "base": {"sha": base, "ref": "main", "repo": repo},
+        "changed_files": len(rows) + int(variant in {"missing", "rename-count"}),
+    }
+    api[f"/pulls/{number}"] = pr
+    api[f"/compare/{base}...{material}"] = {
+        "base_commit": {"sha": base},
+        "merge_base_commit": {"sha": base},
+        "status": "ahead",
+        "behind_by": 0,
+        "ahead_by": len(commits),
+        "total_commits": len(commits),
+        "commits": commits,
+    }
+    for name, sha in [
+        ("main", head if variant == "stale-main" else base),
+        (branch, base if variant == "head-drift" else head),
+    ]:
+        api["/git/ref/heads/" + name] = {
+            "ref": "refs/heads/" + name,
+            "object": {"type": "commit", "sha": sha},
+        }
+    event: dict[str, Any]
+    workflow_sha = selected
+    if pushed:
+        ref = "refs/heads/main"
+        event = {"before": base, "after": selected, "ref": ref}
+        for n in runtime_surface.CADDY_PR_NUMBERS.values():
+            if n:
+                api[f"/pulls/{n}"] = {"merged": True, "state": "closed", "merge_commit_sha": base}
+        api[f"/commits/{selected}/pulls?per_page=2"] = [pr]
+        if variant == "association":
+            api[f"/pulls/{number}"] = {**pr, "number": number + 1}
+    elif event_kind == "pull_request":
+        ref = f"refs/pull/{number}/merge"
+        workflow_sha = node(base, existing if variant == "workflow-sha" else tree, "merge", head)
+        if variant == "raw-head":
+            workflow_sha = head
+        elif variant == "wrong-merge-parent":
+            workflow_sha = node(head, tree, "wrong order", base)
+        event = {"pull_request": pr, "number": number}
+        if variant == "stale-event":
+            event["pull_request"] = {**pr, "base": {**pr["base"], "sha": material}}
+    else:
+        ref = "refs/heads/" + branch
+        event = {
+            "ref": branch,
+            "sender": {
+                "type": "User",
+                "login": repo["full_name"].split("/")[0],
+                "id": 42 if variant == "wrong-sender" else 169792616,
+            },
+            "inputs": {"caddy_action": "candidate-D", "caddy_source_sha": selected},
+        }
+    path = tmp_path / "event.json"
+    path.write_text(json.dumps(event))
+    for key, value in {
+        "GITHUB_EVENT_PATH": str(path),
+        "GITHUB_JOB": "caddy-contract",
+        "GITHUB_REF": ref,
+        "GITHUB_WORKFLOW_SHA": workflow_sha,
+        "GITHUB_EVENT_NAME": event_kind,
+        "GITHUB_WORKFLOW_REF": f"{runtime_surface.CADDY_REPOSITORY}/{workflow}@{ref}",
+        "GITHUB_SHA": workflow_sha,
+        "GITHUB_ACTOR": "Katsiarynakavaleuskaya",
+        "GITHUB_ACTOR_ID": "169792616",
+        "GITHUB_RUN_ATTEMPT": "1",
+    }.items():
+        monkeypatch.setenv(key, value)
+
+    def read(endpoint: str) -> Any:
+        if endpoint.startswith("/pulls?"):
+            return [] if pushed else [pr]
+        return api[endpoint]
+
+    if diagnostic:
+        with pytest.raises((ValueError, QualificationError), match=diagnostic):
+            runtime_surface.caddy_bound_pr(read, selected)
+    else:
+        assert runtime_surface.caddy_bound_pr(read, selected) == {
+            **pr,
+            "frontend_source": {"base": base, "material": material, "branch": branch},
+        }
 
 
 def _repair_fixture_clock(monkeypatch: pytest.MonkeyPatch, *, historical: bool = False) -> None:
@@ -6842,6 +7879,7 @@ def _exercise_stabilization_native_readers(
     blob: Callable[[bytes], str],
 ) -> None:
     """The actual AM readers enumerate local Git paths independently of the API fixture."""
+    import time
     from types import SimpleNamespace
     from typing import cast
     from scripts.ci import fetch_docker_source_artifacts as fetch
@@ -6857,6 +7895,12 @@ def _exercise_stabilization_native_readers(
         assert path.startswith(prefix)
         return read(path.removeprefix(prefix))
 
+    def raw_read(path: str, *, maximum: int = 16 * 1024**2) -> bytes:
+        value = api_read(path)
+        raw = value if isinstance(value, bytes) else json.dumps(value).encode()
+        assert len(raw) <= maximum
+        return raw
+
     def capture(command: list[str], limit: int, *, environment: dict[str, str]) -> bytes:
         boundary = command.index("-C")
         assert command[boundary + 1] == str(root)
@@ -6866,7 +7910,13 @@ def _exercise_stabilization_native_readers(
 
     api = cast(
         GitHubRead,
-        SimpleNamespace(json=api_read, raw=api_read, _capture=capture, private=root.parent),
+        SimpleNamespace(
+            json=api_read,
+            raw=raw_read,
+            _capture=capture,
+            private=root.parent,
+            deadline=time.monotonic() + 120,
+        ),
     )
     head = pr["head"]["sha"]
     controller = grant["controller"]
@@ -7984,6 +9034,10 @@ def test_stabilization_publisher_pins_match_reviewed_inventory() -> None:
     [
         ("qualification", ""),
         ("pair", ""),
+        ("qualification", "otel"),
+        ("pair", "otel"),
+        ("qualification", "otel-floor"),
+        ("pair", "otel-history-drift"),
         ("pair", "running-Q"),
         ("pair", "already-dispatched"),
         ("pair", "second-job-drift"),
@@ -8015,21 +9069,27 @@ def test_owner_pre_send_uses_authenticated_terminal_runs_before_emitting_inputs(
     late_clock = fault.startswith("late-")
     repair = early_clock or late_clock or fault in {"clock-inversion", "second-clock-drift"}
     number = 2678 if fault == "protected-main-moved" else 2513
-    if repair:
+    if fault.startswith("otel"):
+        number = 2507
+    if repair or number == 2507:
         from datetime import datetime, timezone
 
         class CompletedClock(datetime):
             @classmethod
             def now(cls, tz: Any = None) -> datetime:
-                return cls(2026, 12, 19, tzinfo=timezone.utc)
+                return cls(2026, 12, 21 if number == 2507 else 19, tzinfo=timezone.utc)
 
         monkeypatch.setattr(runtime_surface, "datetime", CompletedClock)
-        number = 2508
+        if repair:
+            number = 2508
     api = _OwnerStage(purpose, number, tmp_path, monkeypatch, corrected=number == 2513)
     prefix = "/repos/" + prom.GHCR_REPOSITORY
     api.records["/user"] = api.records[prefix]["owner"]
     if fault != "already-dispatched":
         api.listed.pop()  # only the real predecessor originals are visible prior to dispatch
+    if fault == "otel-floor":
+        assert api.listed[1]["id"] == 81
+        api.listed[1]["created_at"] = "2026-12-20T00:04:56Z"
     if repair:
         q = api.listed[-1]
         assert q["id"] == 82
@@ -8094,6 +9154,9 @@ def test_owner_pre_send_uses_authenticated_terminal_runs_before_emitting_inputs(
         assert argv[:6] == [api.gh, "api", "--hostname", "github.com", "--method", "GET"]
         calls.append(argv[-1])
         artifact = prefix + "/actions/artifacts/11"
+        if argv[-1] == artifact and calls.count(artifact) == 1 and fault == "otel-history-drift":
+            endpoint = prefix + "/actions/runs/50556994465/attempts/1/jobs?per_page=100&page=1"
+            api.records[endpoint]["jobs"][-1]["started_at"] = "2026-12-20T00:02:41Z"
         if argv[-1] == artifact and calls.count(artifact) == 1 and fault == "second-clock-drift":
             # The first census is decoded. Only the second listing will change.
             api.listed[-1]["created_at"] = "2026-12-18T01:58:59Z"
@@ -8136,7 +9199,7 @@ def test_owner_pre_send_uses_authenticated_terminal_runs_before_emitting_inputs(
     )
     captured = capsys.readouterr()
     assert calls[0] == "/user"
-    if fault and fault != "clock-inversion":
+    if fault and fault not in {"clock-inversion", "otel"}:
         assert rc == 1 and not captured.out
         if early_clock:
             diagnostic = "pre_send_terminal_original"
@@ -8148,6 +9211,8 @@ def test_owner_pre_send_uses_authenticated_terminal_runs_before_emitting_inputs(
                 "already-dispatched": "owner_producer_stage_prefix",
                 "second-job-drift": "declared_data_value",
                 "second-clock-drift": "declared_data_value",
+                "otel-floor": "pre_send_terminal_original",
+                "otel-history-drift": "owner_2507_spent_generation",
                 "protected-main-moved": "owner_producer_live_PR",
             }[fault]
         assert captured.err.strip() == "Owner pre-send stopped: " + diagnostic
@@ -8167,6 +9232,24 @@ def test_owner_pre_send_uses_authenticated_terminal_runs_before_emitting_inputs(
         assert [j["run_id"] for j in result["observed"]["jobs"]] == (
             [81] if purpose == "qualification" else [81, 82, 82]
         )
+        if fault == "otel":
+            assert result["ref"] == prom.OWNER_2507_REF
+            assert result["inputs"]["prometheus_pr"] == "2507"
+            assert result["inputs"]["prometheus_module_action"] == (
+                "otel147-replay" if purpose == "qualification" else "unchanged"
+            )
+            history = result["observed"]["historical_jobs"]
+            assert set(history) == {"spent_50556994465"}
+            assert result["observed"]["originals"]["spent_50556994465"] == 50556994465
+            assert [
+                (job["job_id"], job["completed_at"]) for job in history["spent_50556994465"]
+            ] == [
+                (155998543438, "2026-12-20T00:02:41Z"),
+                (155998700114, "2026-12-20T00:04:56Z"),
+            ]
+            assert result["observed"]["retained_tool"]["id"] == 11
+            assert prefix + "/actions/artifacts/17337850894" not in calls
+            return
         if repair:
             assert result["observed"]["release_clocks"]["qualification"] == [
                 "2026-12-18T01:59:00Z",
@@ -8503,6 +9586,1212 @@ def test_alertmanager_replacement_binds_both_callers_and_only_three_images(
                 altered.setattr(runtime_surface, "_GO_REPAIR_DELTA_SHA256", "0" * 64)
                 with pytest.raises(QualificationError, match="publisher_2508_designated_tree"):
                     verify(pr)
+
+
+_2507_OLD_PG = (
+    b"    image: ghcr.io/katsiarynakavaleuskaya/pulseplate:"
+    b"postgres-15.20-pgvector0.8.6-alpine3.23@sha256:"
+    b"5b81202040bbcfbf4fc29ee32c6e6a8c824c27c50aa41c80e62418c5c2ec3adc\n"
+)
+_2507_NEW_PG = (
+    b"    image: ghcr.io/katsiarynakavaleuskaya/pulseplate:"
+    b"postgres-15.20-pgvector0.8.6-alpine3.23@sha256:"
+    b"d173b5a67ef2cbdfec2233b8ae14aea552a6e040d38bf451de2fddca63fd6f78\n"
+)
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+def test_publisher_2507_exact_postgres_substitution(reverse: bool) -> None:
+    from scripts.ci.prometheus_source_image import QualificationError
+
+    render = runtime_surface.render_2507_postgres_compose
+    original = b"services:\n  postgres:\n" + _2507_OLD_PG + b"  other: {}\n"
+    updated = b"services:\n  postgres:\n" + _2507_NEW_PG + b"  other: {}\n"
+    before, after = (updated, original) if reverse else (original, updated)
+    external = "deploy/docker-compose.production.yaml"
+    assert render(external, b"services: {}\n", reverse=reverse) == b"services: {}\n"
+    for name in ("staging", "production.selfhosted"):
+        path = f"deploy/docker-compose.{name}.yaml"
+        assert render(path, before, reverse=reverse) == after
+        for invalid in (
+            after,
+            before + after,
+            before + b"  postgres:\n",
+            before.replace(b"  postgres:", b"  other:"),
+            before.replace(b"sha256:", b"sha256:0"),
+            before.replace(b"\n", b"\r\n"),
+        ):
+            with pytest.raises(QualificationError, match="publisher_2507_exact_postgres_compose"):
+                render(path, invalid, reverse=reverse)
+    for invalid_path in (external, "docker-compose.staging.yaml"):
+        with pytest.raises(QualificationError, match="publisher_2507_exact_postgres_compose"):
+            render(invalid_path, before, reverse=reverse)
+
+
+def _publisher_2507_fixture(
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    historical: bool,
+    fault: str | None = None,
+    complete_inventory: bool = False,
+    ops: bool = False,
+    repository: Path | None = None,
+    material_fault: tuple[str, str] | None = None,
+) -> tuple[dict[str, Any], dict[str, Any], dict[str, str], set[str]]:
+    """Synthetic B, technical, K, W and optional mapping/squash. No live selections."""
+    from scripts.ci.prometheus_source_image import canonical_data
+
+    api, blob, node = _publisher_git_fixture_objects(repository)
+    ci, cd = ".github/workflows/ci.yml", ".github/workflows/cd.yml"
+    checker = "scripts/ci/check_docker_runtime_dependency_surface.py"
+    helper = "scripts/ci/fetch_docker_source_artifacts.py"
+    test = "tests/test_alertmanager_compress_publication.py"
+    branch = runtime_surface._OPS_REPAIR_BRANCH if ops else "codex/obs2a-rolling-staging-30d"
+    number = 2701 if ops else 2507
+    prefix = b"  alertmanager:\n    image: ghcr.io/katsiarynakavaleuskaya/pulseplate@"
+    baseline = ".secrets.baseline"
+    old, new = ("sha256:" + c * 64 for c in ("1", "2"))
+    pin = "a" * 40
+    stages = ("qualification", "support", "candidate")
+    previous = {"source": "c" * 40, "graph": {"manifest": {"digest": old}}}
+
+    def caller(control: str, coordinates: dict[str, tuple[str, str, str]]) -> bytes:
+        text = f"  ALERTMANAGER_CONTROLLER_SOURCE: '{control}'\n"
+        for stage in stages:
+            run, artifact, revision = coordinates[stage]
+            text += (
+                f"--alertmanager-{stage}-run {run} --alertmanager-{stage}-artifact {artifact} "
+                + chr(92)
+                + f"\n  --alertmanager-{stage}-source {revision}\n"
+            )
+        return text.encode()
+
+    original = {
+        ci: caller(pin, runtime_surface._GO_REPAIR_AM_INPUTS),
+        cd: caller(pin, runtime_surface._GO_REPAIR_AM_INPUTS),
+        checker: b"prior checker",
+        helper: f"_ALERT_ACCEPTED_CANDIDATE: dict = {previous!r}\n".encode(),
+        test: b"prior reader",
+        baseline: b"first baseline",
+    }
+    compose = (
+        "deploy/docker-compose.staging.yaml",
+        "deploy/docker-compose.production.yaml",
+        "deploy/docker-compose.production.selfhosted.yaml",
+    )
+    for path in compose:
+        pg = b"" if path == compose[1] else b"  postgres:\n" + _2507_OLD_PG
+        original[path] = b"services:\n" + pg + prefix + old.encode() + b"\n"
+
+    def files(data: dict[str, bytes]) -> dict[str, tuple[str, bytes]]:
+        return {name: ("100644", raw) for name, raw in data.items()}
+
+    additional_paths = (
+        sorted(runtime_surface._OTEL_REPAIR_PATHS - original.keys()) if complete_inventory else []
+    )
+    original.update({path: f"base material for {path}\n".encode() for path in additional_paths})
+    base = node(None, files(original), "B")
+    source = node(base, files({**original, helper: b"frozen AM input"}), "AM source")
+    inputs = {kind: (str(i), str(i + 10), source) for i, kind in enumerate(stages, 1)}
+    archives = {
+        key: (str(i + 20), "sha256:" + hashlib.sha256(key.encode()).hexdigest())
+        for i, key in enumerate("qsc", 1)
+    }
+    qs = {
+        kind: (i, i + 10, i + 20, archives[key][1][7:])
+        for i, (kind, key) in enumerate((("qualification", "q"), ("support", "s")), 1)
+    }
+    selected = {
+        "source": source,
+        "attempt": 1,
+        "run": 3,
+        "job": 23,
+        "artifact": 13,
+        "graph": {"manifest": {"digest": new}},
+        "zip_sha256": archives["c"][1][7:],
+    }
+    slot = b'\n_OTEL_REPAIR_TECHNICAL = ""  # pragma: allowlist secret\n'
+    prior = {**previous, "changed": True} if fault == "previous" else previous
+    if fault == "qs":
+        qs["support"] = qs["qualification"]
+    candidate = {**selected, "attempt": 2} if fault == "attempt" else selected
+    current = {
+        ci: caller(pin, inputs),
+        cd: caller(pin, inputs),
+        checker: slot,
+        helper: (
+            f"_ALERT_ACCEPTED_CANDIDATE: dict = {candidate!r}\n"
+            f"_ALERT_HISTORICAL_2508: dict = {prior!r}\n"
+            f"_ALERT_OTEL_INPUTS: dict = {qs!r}\n"
+        ).encode(),
+        test: b"new reader",
+        baseline: b"second baseline",
+    }
+    for path in compose:
+        raw = original[path].replace(old.encode(), new.encode())
+        current[path] = raw.replace(_2507_OLD_PG, _2507_NEW_PG)
+    current.update({path: f"technical material for {path}\n".encode() for path in additional_paths})
+    if fault == "pg-missing":
+        current[compose[2]] = current[compose[2]].replace(_2507_NEW_PG, _2507_OLD_PG)
+    elif fault == "extra-pg":
+        current[compose[1]] += b"  postgres:\n" + _2507_NEW_PG
+    elif fault == "am-missing":
+        current[compose[0]] = current[compose[0]].replace(new.encode(), old.encode())
+    elif fault == "compose-drift":
+        current[compose[0]] += b"# unrelated\n"
+    elif fault == "coordinates":
+        current[cd] = caller(pin, {**inputs, "support": inputs["qualification"]})
+    if ops:
+        slot = b'\n_OPS_REPAIR_TECHNICAL = ""  # pragma: allowlist secret\n'
+        original = dict(current)
+        current[baseline] = b"generated locations"
+        base = node(None, files(original), "retained #2507 squash")
+        current[checker] = slot
+        current[helper] += b"# bounded history reader\n"
+        for path in (ci, cd):
+            current[path] += b"# revised budget\n"
+        for path in runtime_surface._OPS_REPAIR_PATHS - current.keys():
+            current[path] = f"reviewed {path}\n".encode()
+        if fault == "retained-source":
+            current[helper] = current[helper].replace(source.encode(), b"e" * 40)
+        if fault == "retained-coordinate":
+            current[ci] = caller(pin, runtime_surface._GO_REPAIR_AM_INPUTS)
+    material = {
+        name: (
+            ("100644", blob(original[name])) if name in original else None,
+            ("100644", blob(data)),
+        )
+        for name, data in current.items()
+        if name != checker and original.get(name) != data
+    }
+    if fault == "extra":
+        current["other.md"] = b"unreviewed"
+    elif fault == "baseline":
+        current[baseline] += b"changed"
+
+    def technical_snapshot() -> dict[str, tuple[str, bytes]]:
+        snapshot = files(current)
+        if material_fault is not None:
+            assert complete_inventory
+            path, mutation = material_fault
+            mode, raw = snapshot[path]
+            if mutation == "missing":
+                del snapshot[path]
+            elif mutation == "changed-bytes":
+                snapshot[path] = (mode, raw + b"changed bytes\n")
+            else:
+                assert mutation == "wrong-mode" and mode == "100644"
+                snapshot[path] = ("100755", raw)
+        return snapshot
+
+    technical_files = technical_snapshot()
+    if fault == "mode":
+        technical_files[baseline] = ("100755", current[baseline])
+    technical = node(base if ops else source, technical_files, "T")
+    current[checker] = slot.replace(b'""', b'"' + technical.encode() + b'"')
+    if fault == "designation":
+        current[checker] += b"another change\n"
+    controller = node(source if fault == "wrong-parent" else technical, technical_snapshot(), "K")
+    for path in (ci, cd):
+        current[path] = current[path].replace(pin.encode(), controller.encode())
+    if fault == "caller":
+        current[cd] += b"# other bytes\n"
+    callers = node(controller, technical_snapshot(), "W")
+    api[f"/commits/{callers}?per_page=100&page=1"] = {
+        "sha": callers,
+        "parents": [{"sha": controller}],
+        "files": [{"filename": path, "status": "modified"} for path in (ci, cd)],
+    }
+    head = callers
+    if historical:
+        mapping = f"docs/review/PR_{number}_FIXED_MAPPING.md"
+        current[mapping] = b"mapping"
+        head = node(callers, technical_snapshot(), "mapping")
+        mapped = api["/git/commits/" + head]
+        api[f"/commits/{head}?per_page=100&page=1"] = {
+            **mapped,
+            "commit": {"tree": mapped["tree"]},
+            "files": [{"filename": mapping, "status": "added", "sha": blob(b"mapping")}],
+        }
+    repo = {"id": 1043311030, "full_name": runtime_surface.CADDY_REPOSITORY}
+    pr = {
+        "number": number,
+        "state": "closed" if historical else "open",
+        "merged": historical,
+        "base": {"ref": "main", "sha": base, "repo": repo},
+        "head": {"ref": branch, "sha": head, "repo": repo},
+        "merge_commit_sha": node(base, technical_snapshot(), "squash"),
+    }
+    api[f"/pulls/{number}"] = pr
+    api["/git/ref/heads/main"] = {
+        "ref": "refs/heads/main",
+        "object": {"type": "commit", "sha": base},
+    }
+    chain = [source, controller] if fault == "wrong-parent" else [source, technical, controller]
+    if ops:
+        chain = chain[1:]
+    api[f"/compare/{base}...{controller}"] = {
+        "status": "ahead",
+        "base_commit": {"sha": base},
+        "merge_base_commit": {"sha": base},
+        "behind_by": 0,
+        "ahead_by": len(chain),
+        "total_commits": len(chain),
+        "commits": [api["/git/commits/" + revision] for revision in chain],
+    }
+    paths = set(original)
+    for name, value in {
+        "_GO_REPAIR_AM_ACCEPTED_SHA256": hashlib.sha256(canonical_data(previous)).hexdigest(),
+        "_OTEL_REPAIR_BASE": "4" * 40 if ops else base,
+        "_OTEL_REPAIR_TECHNICAL": "" if fault == "unbound" else technical,
+        "_OTEL_REPAIR_DELTA_SHA256": hashlib.sha256(canonical_data(material)).hexdigest(),
+        "_OTEL_REPAIR_AM_SOURCE": "e" * 40 if fault == "foreign-source" else source,
+        "_OTEL_REPAIR_AM_ACCEPTED_SHA256": hashlib.sha256(canonical_data(selected)).hexdigest(),
+        "_OTEL_REPAIR_AM_INPUTS": inputs,
+        "_OTEL_REPAIR_AM_ARCHIVES": archives,
+    }.items():
+        monkeypatch.setattr(runtime_surface, name, value)
+    if not complete_inventory:
+        monkeypatch.setattr(runtime_surface, "_OTEL_REPAIR_PATHS", frozenset(paths))
+    if ops:
+        paths = set(runtime_surface._OPS_REPAIR_PATHS)
+        monkeypatch.setattr(runtime_surface, "_OPS_REPAIR_BASE", base)
+        monkeypatch.setattr(runtime_surface, "_OPS_REPAIR_TECHNICAL", technical)
+        monkeypatch.setattr(
+            runtime_surface,
+            "_OPS_REPAIR_DELTA_SHA256",
+            hashlib.sha256(canonical_data(material)).hexdigest(),
+        )
+    grant = {"pr": str(number), "base": base, "controller": controller, "callers": callers}
+    return api, pr, grant, paths
+
+
+_2507_AM05_PATHS = {
+    "notifier": "scripts/ops/notify_premium_alias_checkpoint_failure.py",
+    "ops-context": "scripts/ops/ops_context_report.py",
+    "security-record": "docs/security/PYTHON_STABILIZATION_2026_10.md",
+}
+
+
+def test_publisher_2507_exact_am05_path_inventory() -> None:
+    paths = runtime_surface._OTEL_REPAIR_PATHS
+    assert len(paths) == 66
+    assert set(_2507_AM05_PATHS.values()) <= paths
+    # SHA-256 of sorted UTF-8 paths, with LF after every path. The inventory was
+    # derived from the 8573a3f022db to 6838dd0cb166 Git delta and five reviewed
+    # additions for CI, Nightly, quick-fix, production Compose and notifier tests.
+    inventory = "".join(f"{path}\n" for path in sorted(paths)).encode("utf-8")
+    assert hashlib.sha256(inventory).digest() == bytes.fromhex(
+        "c823d613 9bf565ed 2812e489 6397b3e9 81df49af b5da124e f986a5cb a2a10ad2"
+    )
+
+
+@pytest.mark.parametrize(
+    "path,fault",
+    [
+        pytest.param(None, None, id="complete"),
+        pytest.param(None, "stale-digest", id="stale-digest"),
+        *(
+            pytest.param(path, fault, id=f"{name}-{fault}")
+            for name, path in _2507_AM05_PATHS.items()
+            for fault in ("missing", "changed-bytes", "wrong-mode")
+        ),
+    ],
+)
+def test_publisher_2507_designated_tree_binds_complete_am05_inventory(
+    monkeypatch: pytest.MonkeyPatch, path: str | None, fault: str | None
+) -> None:
+    from scripts.ci.prometheus_source_image import QualificationError, canonical_data
+
+    def verify(api: dict[str, Any], pr: dict[str, Any], grant: dict[str, str]) -> None:
+        runtime_surface._go_repair_material(
+            api.__getitem__, grant["base"], grant["controller"], grant["callers"], pr
+        )
+
+    paths = runtime_surface._OTEL_REPAIR_PATHS
+    api, pr, grant, fixture_paths = _publisher_2507_fixture(
+        monkeypatch, historical=False, complete_inventory=True
+    )
+    assert fixture_paths == paths and runtime_surface._OTEL_REPAIR_PATHS is paths
+    technical = runtime_surface._OTEL_REPAIR_TECHNICAL
+    expected_digest = runtime_surface._OTEL_REPAIR_DELTA_SHA256
+    delta = runtime_surface._publisher_tree_delta(api.__getitem__, grant["base"], technical, paths)
+    assert delta.keys() == paths
+    assert len(delta.keys() - {runtime_surface._STABILIZATION_CHECKER}) == 65
+    verify(api, pr, grant)
+
+    if fault is None:
+        return
+    if fault == "stale-digest":
+        excluded = {runtime_surface._STABILIZATION_CHECKER, *_2507_AM05_PATHS.values()}
+        prior_projection = {name: row for name, row in delta.items() if name not in excluded}
+        assert len(prior_projection) == 62
+        stale = hashlib.sha256(canonical_data(prior_projection)).hexdigest()
+        assert stale != expected_digest
+        monkeypatch.setattr(runtime_surface, "_OTEL_REPAIR_DELTA_SHA256", stale)
+        with pytest.raises(QualificationError, match="^publisher_2507_designated_tree$"):
+            verify(api, pr, grant)
+        return
+
+    assert path is not None
+    old, new = delta[path]
+    assert old is not None and new is not None and old[0] == new[0] == "100644"
+    bad_api, bad_pr, bad_grant, _ = _publisher_2507_fixture(
+        monkeypatch,
+        historical=False,
+        complete_inventory=True,
+        material_fault=(path, fault),
+    )
+    bad_technical = runtime_surface._OTEL_REPAIR_TECHNICAL
+    assert bad_grant["base"] == grant["base"] and bad_technical != technical
+    assert runtime_surface._OTEL_REPAIR_DELTA_SHA256 == expected_digest
+    if fault == "wrong-mode":
+        diagnostic = "^publisher_repair_complete_maintenance_delta$"
+        with pytest.raises(QualificationError, match=diagnostic):
+            runtime_surface._publisher_tree_delta(
+                bad_api.__getitem__, bad_grant["base"], bad_technical, paths
+            )
+    else:
+        diagnostic = "^publisher_2507_designated_tree$"
+        changed = runtime_surface._publisher_tree_delta(
+            bad_api.__getitem__, bad_grant["base"], bad_technical, paths
+        )
+        changed_old, changed_new = changed.pop(path)
+        assert changed == {name: row for name, row in delta.items() if name != path}
+        assert changed_old == old
+        if fault == "missing":
+            assert changed_new is None
+        else:
+            assert fault == "changed-bytes"
+            assert changed_new is not None and changed_new[0] == new[0] and changed_new != new
+    with pytest.raises(QualificationError, match=diagnostic):
+        verify(bad_api, bad_pr, bad_grant)
+
+
+@pytest.mark.parametrize(
+    "fault,diagnostic",
+    [
+        (None, None),
+        ("historical", None),
+        ("unbound", "publisher_2507_designated_chain"),
+        ("foreign-source", "publisher_2507_original_source_ancestry"),
+        ("wrong-parent", "publisher_2507_designated_chain"),
+        ("designation", "publisher_stabilization_designation_bytes"),
+        ("caller", "publisher_repair_exact_caller_pin_bytes"),
+        ("extra", "publisher_repair_complete_maintenance_delta"),
+        ("mode", "publisher_repair_complete_maintenance_delta"),
+        ("baseline", "publisher_2507_designated_tree"),
+        ("previous", "declared_data_keys"),
+        ("qs", "declared_data_value"),
+        ("attempt", "declared_data_value"),
+        ("pg-missing", "publisher_repair_AM_exact_compose_change"),
+        ("extra-pg", "publisher_repair_AM_exact_compose_change"),
+        ("am-missing", "publisher_repair_AM_exact_compose_change"),
+        ("compose-drift", "publisher_repair_AM_exact_compose_change"),
+        ("coordinates", "publisher_repair_AM_candidate_coordinates"),
+        ("bad-grant", "publisher_2507_reader_identity"),
+        ("bad-branch", "publisher_2507_reader_identity"),
+        ("missing-local", "publisher_2507_complete_reader_delta"),
+    ],
+)
+def test_publisher_2507_requires_full_technical_designation_and_reader_paths(
+    monkeypatch: pytest.MonkeyPatch, fault: str | None, diagnostic: str | None
+) -> None:
+    from scripts.ci.prometheus_source_image import QualificationError
+
+    historical = fault == "historical"
+    api, pr, grant, paths = _publisher_2507_fixture(monkeypatch, historical=historical, fault=fault)
+    assert "tests/test_alertmanager_compress_publication.py" in paths
+    if fault == "bad-grant":
+        grant["pr"] = "2508"
+    elif fault == "bad-branch":
+        pr["head"]["ref"] = "codex/caddy-retained-ordinary-consumer"
+    elif fault == "missing-local":
+        paths.remove(".secrets.baseline")
+
+    def verify() -> None:
+        runtime_surface.require_dispatched_publisher_repair_paths(
+            api.__getitem__, 2507, grant, paths, historical=historical
+        )
+
+    if diagnostic:
+        with pytest.raises(QualificationError, match=f"^{diagnostic}$"):
+            verify()
+    else:
+        verify()
+
+
+@pytest.mark.parametrize(
+    "fault,diagnostic",
+    [
+        (None, None),
+        ("actor", "publisher_2507_original_job_archive"),
+        ("trigger", "publisher_2507_original_job_archive"),
+        ("job", "publisher_2507_original_job_archive"),
+        ("job-branch", "publisher_2507_original_job_archive"),
+        ("zip-q", "publisher_2507_original_job_archive"),
+        ("zip-s", "publisher_2507_original_job_archive"),
+        ("zip-c", "publisher_2507_original_job_archive"),
+        ("source", "publisher_repair_original_artifact"),
+        ("expired", "publisher_repair_original_artifact_expired"),
+        ("branch", "publisher_repair_original_native_producer"),
+        ("attempt", "publisher_repair_actual_run_attempt"),
+        ("candidate-failure", "publisher_repair_original_native_producer"),
+    ],
+)
+@pytest.mark.parametrize("generation", ["otel", "ops", "history", "later"])
+def test_publisher_2507_binds_otel_original_native_jobs_and_archives(
+    monkeypatch: pytest.MonkeyPatch, fault: str | None, diagnostic: str | None, generation: str
+) -> None:
+    from scripts.ci.prometheus_source_image import QualificationError
+
+    api, pr, grant, _ = _publisher_2507_fixture(
+        monkeypatch, historical=False, ops=generation != "otel"
+    )
+    if generation in {"history", "later"}:
+        # Retain Q/S/C even after an unrelated base advance.
+        monkeypatch.setattr(runtime_surface, "_OPS_REPAIR_BASE", "9" * 40)
+        if generation == "history":
+            monkeypatch.setattr(runtime_surface, "_AM_HISTORY_BASE", grant["base"])
+    source = runtime_surface._OTEL_REPAIR_AM_SOURCE
+    _seed_otel_native_runs(api, fault)
+
+    def observe() -> dict[str, str]:
+        return runtime_surface._publisher_input_source(
+            api.__getitem__, grant["base"], grant["controller"], grant["callers"]
+        )
+
+    if diagnostic:
+        with pytest.raises(QualificationError, match=f"^{diagnostic}$"):
+            observe()
+    else:
+        assert observe() == {
+            "source": source,
+            "manifest": "sha256:" + "2" * 64,
+            "zip": "sha256:" + hashlib.sha256(b"c").hexdigest(),
+            "q": "1/11",
+            "s": "2/12",
+            "c": "3/13",
+        }
+
+
+@pytest.mark.parametrize(
+    "fault,reason",
+    [
+        (None, None),
+        ("other-branch", "publisher_history_identity"),
+        ("other-base", "publisher_history_identity"),
+        ("extra", "publisher_repair_complete_maintenance_delta"),
+        ("missing", "publisher_history_controller_delta"),
+        ("deleted", "publisher_history_controller_delta"),
+        ("missing-selector", "publisher_history_controller_delta"),
+        ("subset", "publisher_history_lint_selection"),
+        ("adjacent", "publisher_history_lint_selection"),
+        ("CD-drift", "publisher_repair_complete_maintenance_delta"),
+        ("caller", "publisher_history_caller_delta"),
+        ("staging-edit", "publisher_history_staging_pins"),
+        ("one-digest", "publisher_history_staging_pins"),
+        ("swapped", "publisher_history_staging_pins"),
+        ("wrapper", "publisher_history_wrapper_pin"),
+        ("production", "publisher_history_wrapper_pin"),
+    ],
+)
+def test_history_2514_controller_binds_both_staging_digests(
+    monkeypatch: pytest.MonkeyPatch, fault: str | None, reason: str | None
+) -> None:
+    from scripts.ci.prometheus_source_image import QualificationError
+
+    api, _, node = _publisher_git_fixture_objects(None)
+    ci, cd = ".github/workflows/ci.yml", ".github/workflows/cd.yml"
+    helper = "scripts/ci/fetch_docker_source_artifacts.py"
+    wrapper, production = "scripts/deploy.sh", "scripts/deploy_production.sh"
+    verifier = "scripts/ops/verify_staging_dispatch.py"
+    files = {
+        path: ("100644", path.encode())
+        for path in (
+            ci,
+            cd,
+            "scripts/ci/check_docker_runtime_dependency_surface.py",
+            "scripts/AGENTS.md",
+            "docs/roadmap/BACKLOG_LEDGER.md",
+            "tests/test_deploy_contract_scripts.py",
+            "tests/test_docker_runtime_dependency_surface.py",
+            "tests/test_docker_workflow_build_path_contract.py",
+        )
+    }
+
+    def bindings(raw: bytes) -> dict[str, tuple[str, bytes]]:
+        digest = hashlib.sha256(raw).hexdigest()
+        pin = f'ALERTMANAGER_CONTRACT_HELPER_SHA256="{digest}"\n'.encode()
+        wrapper_digest = hashlib.sha256(pin).hexdigest()
+        return {
+            helper: ("100644", raw),
+            wrapper: ("100755", pin),
+            production: ("100755", b"production\n" + pin),
+            verifier: ("100644", f"{wrapper_digest}\n{digest}\n".encode()),
+        }
+
+    tail = (
+        b"            .github/workflows/ci.yml .github/workflows/cd.yml "
+        b"scripts/deploy.sh scripts/deploy_production.sh; then\n"
+    )
+    addition = (
+        b"            scripts/ci/check_docker_runtime_dependency_surface.py "
+        b"scripts/ci/docker_source_artifacts.json deploy/alertmanager/Containerfile "
+        b"tests/__init__.py \\\n"
+    )
+    files[ci] = ("100644", b"prefix\n" + tail)
+    old = bindings(b"incumbent")
+    base = node(None, {**files, **old}, "B")
+    monkeypatch.setattr(
+        runtime_surface, "_AM_HISTORY_BASE", "f" * 40 if fault == "other-base" else base
+    )
+    target = {
+        path: (mode, data if path in (ci, cd) else data + b" change")
+        for path, (mode, data) in files.items()
+    }
+    if fault == "subset":
+        addition = addition.replace(b"tests/__init__.py ", b"")
+    if fault == "CD-drift":
+        target[cd] = ("100644", b"other caller")
+    if fault != "missing-selector":
+        prefix = b"drift\n" if fault == "adjacent" else b"prefix\n"
+        target[ci] = ("100644", prefix + addition + tail)
+    target.update(bindings(b"successor"))
+    if fault == "extra":
+        target["unrelated.py"] = ("100644", b"unexpected")
+    elif fault == "missing":
+        target[verifier] = old[verifier]
+    elif fault == "deleted":
+        del target[verifier]
+    elif fault == "one-digest":
+        target[verifier] = ("100644", old[verifier][1][:65] + target[verifier][1][65:])
+    elif fault == "swapped":
+        target[verifier] = ("100644", target[verifier][1][65:] + target[verifier][1][:65])
+    elif fault in {"wrapper", "production", "staging-edit"}:
+        path = {"wrapper": wrapper, "production": production, "staging-edit": verifier}[fault]
+        target[path] = (target[path][0], target[path][1] + b"# extra bytes\n")
+    controller = node(base, target, "K")
+    wired = {**target, ci: ("100644", b"new CI pin"), cd: ("100644", b"new CD pin")}
+    if fault == "caller":
+        wired[cd] = target[cd]
+    callers = node(controller, wired, "W")
+    branch = "other" if fault == "other-branch" else "codex/obs2a-am-history-2514"
+    repo = {"full_name": runtime_surface.CADDY_REPOSITORY, "id": 1043311030}
+    pr = {
+        "number": 3001,
+        "head": {"sha": callers, "repo": repo, "ref": branch},
+        "base": {"sha": base, "repo": repo, "ref": "main"},
+        "state": "open",
+        "merged": False,
+        "merge_commit_sha": node(base, wired, "squash"),
+    }
+    api["/pulls/3001"] = pr
+    api["/git/ref/heads/main"] = {
+        "ref": "refs/heads/main",
+        "object": {"type": "commit", "sha": base},
+    }
+    api[f"/commits/{callers}?per_page=100&page=1"] = {
+        "sha": callers,
+        "parents": [{"sha": controller}],
+        "files": [{"filename": path, "status": "modified"} for path in (ci, cd)],
+    }
+    api[f"/compare/{base}...{controller}"] = {
+        "status": "ahead",
+        "base_commit": {"sha": base},
+        "merge_base_commit": {"sha": base},
+        "behind_by": 0,
+        "ahead_by": 1,
+        "total_commits": 1,
+        "commits": [api["/git/commits/" + controller]],
+    }
+    if reason:
+        with pytest.raises(QualificationError, match=f"^{reason}$"):
+            runtime_surface._publisher_repair_material(
+                api.__getitem__, base, controller, callers, pr
+            )
+        return
+    runtime_surface._publisher_repair_material(api.__getitem__, base, controller, callers, pr)
+    changed = set(files).difference({cd}) | set(old)
+    grant = {"pr": "3001", "base": base, "controller": controller, "callers": callers}
+    with pytest.raises(QualificationError, match="publisher_repair_complete_maintenance_delta"):
+        runtime_surface.require_publisher_repair_paths(changed)
+    for historical in (False, True):
+        if historical:
+            pr.update(state="closed", merged=True)
+            changed.update((ci, cd))
+        runtime_surface.require_dispatched_publisher_repair_paths(
+            api.__getitem__, 3001, grant, changed, historical=historical
+        )
+        with pytest.raises(QualificationError, match="publisher_history_complete_reader_delta"):
+            runtime_surface.require_dispatched_publisher_repair_paths(
+                api.__getitem__, 3001, grant, changed - {verifier}, historical=historical
+            )
+
+
+_DEP_SOURCE_TEST_PINS = {
+    "scripts/ci/check_trivy_ignore_policy_native.py",
+    "trivy/ignore-policy.rego",
+    "Dockerfile",
+    ".dockerignore",
+    "scripts/ci/docker_source_artifacts.json",
+    "scripts/ci/fetch_docker_source_artifacts.py",
+    "scripts/deploy.sh",
+    "scripts/deploy_production.sh",
+    "scripts/ops/verify_staging_dispatch.py",
+}
+
+
+def _dep_source_fixture(
+    monkeypatch: pytest.MonkeyPatch, fault: str | None
+) -> tuple[dict[str, Any], dict[str, Any], dict[str, str], set[str]]:
+    """Create independent B/K/W objects without requiring donor history in a shallow checkout."""
+    from scripts.ci.prometheus_source_image import canonical_data, native_baseline_projection
+
+    root = Path(__file__).resolve().parents[1]
+    api, blob, node = _publisher_git_fixture_objects(None)
+    ci, cd = ".github/workflows/ci.yml", ".github/workflows/cd.yml"
+    baseline = ".secrets.baseline"
+    paths = _DEP_SOURCE_TEST_PINS | {
+        "tests/test_alertmanager_compress_admission.py",
+        "docs/security/CVE-2026-146838-glibc.md",
+        "docs/security/CVE-2026-91094-dpkg.md",
+        "tests/test_trivy_ignore_policy_expiry.py",
+        baseline,
+        "scripts/ci/check_docker_runtime_dependency_surface.py",
+        "scripts/AGENTS.md",
+        "RUNBOOK_AGENT.md",
+        "docs/roadmap/BACKLOG_LEDGER.md",
+        "tests/test_docker_runtime_dependency_surface.py",
+        "tests/test_docker_workflow_build_path_contract.py",
+    }
+    assert len(_DEP_SOURCE_TEST_PINS) == 9
+    assert len(paths) == 20
+    assert paths == runtime_surface._DEP_SOURCE_PATHS
+    assert _DEP_SOURCE_TEST_PINS == runtime_surface._DEP_SOURCE_BLOBS.keys()
+    original: dict[str, tuple[str, bytes]] = {}
+    target: dict[str, tuple[str, bytes]] = {}
+    for path in paths:
+        executable = path in ("scripts/deploy.sh", "scripts/deploy_production.sh")
+        mode = "100755" if executable else "100644"
+        original[path] = (mode, b"previous " + path.encode())
+        target[path] = (mode, b"reviewed " + path.encode())
+    pin = b"  ALERTMANAGER_CONTROLLER_SOURCE: '37ddf402e0c76680462f3d698aa97a215dc10668'"  # pragma: allowlist secret - public controller
+    for path in (ci, cd):
+        raw = pin + b" # immutable controller\n" + path.encode()
+        if fault is None:
+            # Run the complete current caller bytes with the reviewed incumbent,
+            # both before designation and after the two workflow pins have moved.
+            raw, count = re.subn(
+                rb"^  ALERTMANAGER_CONTROLLER_SOURCE: '[0-9a-f]{40}'",
+                pin,
+                (root / path).read_bytes(),
+                flags=re.M,
+            )
+            assert count == 1
+        caller_mode = "100755" if fault == "caller-mode" else "100644"
+        original[path] = target[path] = (caller_mode, raw)
+    if fault is None:
+        for path in _DEP_SOURCE_TEST_PINS:
+            target[path] = (target[path][0], (root / path).read_bytes())
+        helper = "scripts/ci/fetch_docker_source_artifacts.py"
+        original[helper] = ("100644", b"# prior release\n" + target[helper][1])
+        for name in ("staging", "production", "production.selfhosted"):
+            path = f"deploy/docker-compose.{name}.yaml"
+            original[path] = target[path] = ("100644", (root / path).read_bytes())
+
+    def report(fingerprint: str, *, extra: bool = False) -> bytes:
+        row = {
+            "type": "Hex High Entropy String",
+            "filename": "Dockerfile",
+            "hashed_secret": fingerprint * 40,
+            "is_verified": False,
+            "line_number": 43,
+        }
+        return canonical_data(
+            {
+                "generated_at": "2026-12-27T00:00:00Z",
+                "results": {"Dockerfile": [row] * (2 if extra else 1)},
+            }
+        )
+
+    # Rebind only fixture identities before introducing any counterexample.
+    monkeypatch.setattr(
+        runtime_surface,
+        "_DEP_SOURCE_BLOBS",
+        {path: (blob(original[path][1]), blob(target[path][1])) for path in _DEP_SOURCE_TEST_PINS},
+    )
+    monkeypatch.setattr(
+        runtime_surface,
+        "_DEP_SOURCE_BASELINES",
+        tuple(hashlib.sha256(native_baseline_projection(report(c))).hexdigest() for c in "ab"),
+    )
+    original[baseline] = ("100644", report("c" if fault == "original-baseline" else "a"))
+    target[baseline] = ("100644", report("b", extra=fault == "extra-finding"))
+    if fault == "original-blob":
+        original["Dockerfile"] = ("100644", b"wrong base recipe")
+    if fault == "mode":
+        for files in (original, target):
+            files["scripts/deploy.sh"] = ("100644", files["scripts/deploy.sh"][1])
+    base = node(None, original, "B")
+    monkeypatch.setattr(runtime_surface, "_DEP_SOURCE_BASE", "f" * 40 if fault == "base" else base)
+    if fault in _DEP_SOURCE_TEST_PINS:
+        assert fault is not None
+        mode, data = target[fault]
+        target[fault] = (mode, data + b"\n# unreviewed\n")
+    elif fault == "extra":
+        target["deploy/prometheus/prometheus.yml"] = ("100644", b"unrelated")
+    elif fault == "missing":
+        target["RUNBOOK_AGENT.md"] = original["RUNBOOK_AGENT.md"]
+    elif fault == "missing-history-test":
+        history_test = "tests/test_alertmanager_compress_admission.py"
+        target[history_test] = original[history_test]
+    elif fault == "delete":
+        del target["scripts/AGENTS.md"]
+    elif fault == "premature":
+        target[ci] = ("100644", b"premature pin")
+    elif fault == "symlink":
+        target["Dockerfile"] = ("120000", b"other")
+    return _pinned_publisher_fixture(
+        api,
+        node,
+        base,
+        target,
+        pin,
+        paths,
+        fault,
+        number=2535 if fault == "old-pr" else 3001,
+        branch="other" if fault == "branch" else "codex/dep-source-01-december-native-review",
+    )
+
+
+def _pinned_publisher_fixture(
+    api: dict[str, Any],
+    node: Callable[..., str],
+    base: str,
+    target: dict[str, tuple[str, bytes]],
+    pin: bytes,
+    paths: set[str],
+    fault: str | None,
+    *,
+    number: int,
+    branch: str,
+) -> tuple[dict[str, Any], dict[str, Any], dict[str, str], set[str]]:
+    ci, cd = ".github/workflows/ci.yml", ".github/workflows/cd.yml"
+    controller = node(base, target, "K")
+    wired = dict(target)
+    updated = f"  ALERTMANAGER_CONTROLLER_SOURCE: '{controller}'".encode()
+    for path in (ci, cd):
+        raw = target[path][1].replace(pin, updated, 1)
+        if fault == path:
+            raw += b"\n# undocumented caller command\n"
+        wired[path] = (target[path][0], raw)
+    if fault == "one-pin":
+        wired[cd] = target[cd]
+    if fault == "caller-extra":
+        wired[".dockerignore"] = ("100644", b"too late")
+    callers = node(base if fault == "parent" else controller, wired, "W")
+    api[f"/commits/{callers}?per_page=100&page=1"] = {
+        "sha": callers,
+        "parents": [{"sha": controller}],
+        "files": [{"filename": path, "status": "modified"} for path in (ci, cd)],
+    }
+    api[f"/compare/{base}...{controller}"] = {
+        "status": "ahead",
+        "base_commit": {"sha": base},
+        "merge_base_commit": {"sha": base},
+        "behind_by": 0,
+        "ahead_by": 1,
+        "total_commits": 1,
+        "commits": [api["/git/commits/" + controller]],
+    }
+    api["/git/ref/heads/main"] = {
+        "ref": "refs/heads/main",
+        "object": {"type": "commit", "sha": base},
+    }
+    repo = {"full_name": runtime_surface.CADDY_REPOSITORY, "id": 1043311030}
+    pr = {
+        "number": number,
+        "head": {"sha": callers, "repo": repo, "ref": branch},
+        "base": {"sha": base, "repo": repo, "ref": "main"},
+        "state": "open",
+        "merged": False,
+        "merge_commit_sha": node(base, wired, "squash"),
+    }
+    api[f"/pulls/{number}"] = pr
+    grant = {"pr": str(number), "base": base, "controller": controller, "callers": callers}
+    return api, pr, grant, paths
+
+
+@pytest.mark.parametrize(
+    "fault,reason",
+    [
+        ("branch", "publisher_repair_complete_maintenance_delta"),
+        ("base", "publisher_dep_source_identity"),
+        ("old-pr", "publisher_dep_source_identity"),
+        ("missing", "publisher_dep_source_inventory"),
+        ("missing-history-test", "publisher_dep_source_inventory"),
+        ("delete", "publisher_dep_source_regular_file"),
+        ("mode", "publisher_dep_source_regular_file"),
+        ("symlink", "publisher_repair_complete_maintenance_delta"),
+        ("extra", "publisher_repair_complete_maintenance_delta"),
+        ("premature", "publisher_repair_complete_maintenance_delta"),
+        ("original-blob", "publisher_dep_source_blob"),
+        ("original-baseline", "publisher_dep_source_baseline"),
+        ("extra-finding", "publisher_dep_source_baseline"),
+        ("one-pin", "publisher_dep_source_caller_delta"),
+        ("parent", "publisher_dep_source_caller_delta"),
+        ("caller-mode", "publisher_dep_source_regular_caller"),
+        ("caller-extra", "publisher_repair_complete_maintenance_delta"),
+        (".github/workflows/ci.yml", "publisher_dep_source_caller_pin"),
+        (".github/workflows/cd.yml", "publisher_dep_source_caller_pin"),
+        *((path, "publisher_dep_source_blob") for path in sorted(_DEP_SOURCE_TEST_PINS)),
+    ],
+)
+def test_dep_source_rejects_scope_and_identity_drift(
+    monkeypatch: pytest.MonkeyPatch, fault: str, reason: str
+) -> None:
+    from scripts.ci.prometheus_source_image import QualificationError
+
+    api, pr, grant, _ = _dep_source_fixture(monkeypatch, fault)
+    with pytest.raises((QualificationError, ValueError), match=f"^{reason}$"):
+        runtime_surface._publisher_repair_material(
+            api.__getitem__, grant["base"], grant["controller"], grant["callers"], pr
+        )
+
+
+def test_dep_source_live_and_squash_retain_original_producer_and_callers(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from scripts.ci.prometheus_source_image import QualificationError
+
+    api, pr, grant, paths = _dep_source_fixture(monkeypatch, None)
+    read = api.__getitem__
+    b, k, w = grant["base"], grant["controller"], grant["callers"]
+    with pytest.raises(QualificationError, match="publisher_repair_complete_maintenance_delta"):
+        runtime_surface.require_publisher_repair_paths(paths)
+    runtime_surface._publisher_repair_material(read, b, k, w, pr)
+    accepted, slots = runtime_surface._publisher_git_inputs(read, b, k, w)
+    assert accepted["source"] == runtime_surface._OTEL_REPAIR_AM_SOURCE
+    assert slots == {kind: {row} for kind, row in runtime_surface._OTEL_REPAIR_AM_INPUTS.items()}
+    for historical in (False, True):
+        if historical:
+            pr.update(state="closed", merged=True)
+            paths.update((".github/workflows/ci.yml", ".github/workflows/cd.yml"))
+            assert len(paths) == 22
+        runtime_surface.require_dispatched_publisher_repair_paths(
+            read, 3001, grant, paths, historical=historical
+        )
+        for incomplete in (
+            paths - {"Dockerfile"},
+            paths - {"tests/test_alertmanager_compress_admission.py"},
+            {"scripts/ci/check_docker_runtime_dependency_surface.py"},
+            set(),
+        ):
+            with pytest.raises(QualificationError, match="publisher_dep_source_reader_delta"):
+                runtime_surface.require_dispatched_publisher_repair_paths(
+                    read, 3001, grant, incomplete, historical=historical
+                )
+        with pytest.raises(QualificationError, match="publisher_dep_source_reader_identity"):
+            runtime_surface.require_dispatched_publisher_repair_paths(
+                read, 3001, {**grant, "controller": b}, paths, historical=historical
+            )
+
+
+@pytest.mark.parametrize("historical", [False, True])
+def test_dep_source_does_not_capture_ordinary_repair_at_same_base(historical: bool) -> None:
+    from scripts.ci.prometheus_source_image import QualificationError
+
+    calls: list[str] = []
+
+    def read(endpoint: str) -> dict[str, Any]:
+        calls.append(endpoint)
+        return {"number": 3002, "head": {"ref": "codex/ordinary-maintenance"}}
+
+    grant = {"pr": "3002", "base": runtime_surface._DEP_SOURCE_BASE}
+    paths = {"scripts/ci/check_docker_runtime_dependency_surface.py"}
+    runtime_surface.require_dispatched_publisher_repair_paths(
+        read, 3002, grant, paths, historical=historical
+    )
+    assert calls == ["/pulls/3002"]
+    for extra in ("Dockerfile", "scripts/ops/verify_staging_dispatch.py"):
+        calls.clear()
+        with pytest.raises(QualificationError, match="publisher_repair_complete_maintenance_delta"):
+            runtime_surface.require_dispatched_publisher_repair_paths(
+                read, 3002, grant, paths | {extra}, historical=historical
+            )
+        assert calls == ["/pulls/3002"]
+
+
+@pytest.mark.parametrize(
+    "number,grant_pr,observed,calls_expected",
+    [
+        (True, "True", 1, []),
+        (0, "0", 0, []),
+        (3001, None, 3001, []),
+        (3001, "3002", 3001, []),
+        (3001, "3001", None, ["/pulls/3001"]),
+        (3001, "3001", 3001.0, ["/pulls/3001"]),
+        (3001, "3001", 3002, ["/pulls/3001"]),
+    ],
+)
+def test_dep_source_reader_rejects_missing_or_coerced_identity(
+    number: int, grant_pr: str | None, observed: object, calls_expected: list[str]
+) -> None:
+    from scripts.ci.prometheus_source_image import QualificationError
+
+    calls: list[str] = []
+
+    def read(endpoint: str) -> dict[str, Any]:
+        calls.append(endpoint)
+        return {"number": observed, "head": {"ref": "codex/ordinary-maintenance"}}
+
+    grant = {"base": runtime_surface._DEP_SOURCE_BASE}
+    if grant_pr is not None:
+        grant["pr"] = grant_pr
+    with pytest.raises(QualificationError, match="publisher_dep_source_reader_identity"):
+        runtime_surface.require_dispatched_publisher_repair_paths(
+            read,
+            number,
+            grant,
+            {"scripts/ci/check_docker_runtime_dependency_surface.py"},
+            historical=False,
+        )
+    assert calls == calls_expected
+
+
+_AM_IOS_TEST_PINS = {
+    "scripts/ci/fetch_docker_source_artifacts.py",
+    "scripts/deploy.sh",
+    "scripts/deploy_production.sh",
+    "scripts/ops/verify_staging_dispatch.py",
+    "tests/test_deploy_contract_scripts.py",
+}
+
+
+def _am_ios_fixture(
+    monkeypatch: pytest.MonkeyPatch, fault: str | None = None
+) -> tuple[dict[str, Any], dict[str, Any], dict[str, str], set[str]]:
+    """Use only synthetic B/K/W identities, including the reviewed blob pairs."""
+    api, blob, node = _publisher_git_fixture_objects(None)
+    paths = _AM_IOS_TEST_PINS | {
+        ".secrets.baseline",
+        "scripts/ci/check_docker_runtime_dependency_surface.py",
+        "tests/test_docker_runtime_dependency_surface.py",
+        "scripts/AGENTS.md",
+    }
+    assert paths == runtime_surface._AM_IOS_PATHS
+    assert _AM_IOS_TEST_PINS == runtime_surface._AM_IOS_BLOBS.keys()
+    original = {}
+    target = {}
+    for path in paths:
+        mode = (
+            "100755" if path in ("scripts/deploy.sh", "scripts/deploy_production.sh") else "100644"
+        )
+        original[path] = (mode, b"old " + path.encode())
+        target[path] = (mode, b"new " + path.encode())
+    monkeypatch.setattr(
+        runtime_surface,
+        "_AM_IOS_BLOBS",
+        {p: (blob(original[p][1]), blob(target[p][1])) for p in _AM_IOS_TEST_PINS},
+    )
+
+    def baseline(line: int, *, verified: bool = False) -> tuple[str, bytes]:
+        filename = "scripts/ci/fetch_docker_source_artifacts.py"
+        row = {"filename": filename, "line_number": line, "is_verified": verified}
+        report = {"generated_at": "2026-12-31T01:00:00Z", "results": {filename: [row]}}
+        return "100644", json.dumps(report).encode()
+
+    original[".secrets.baseline"] = baseline(20)
+    target[".secrets.baseline"] = baseline(40, verified=fault == "baseline")
+
+    pin = b"  ALERTMANAGER_CONTROLLER_SOURCE: 'afec09cf3c6d7e2afc4cddba5faffdda120a6a5d'"  # pragma: allowlist secret - public controller
+    ci = ".github/workflows/ci.yml"
+    for path in (ci, ".github/workflows/cd.yml"):
+        content = pin + b" # immutable controller\n" + path.encode()
+        if fault == "duplicate":
+            content = pin + b"\n" + content
+        original[path] = target[path] = ("100755" if fault == "caller-mode" else "100644", content)
+    if fault == "mode":
+        for files in (original, target):
+            files["scripts/deploy.sh"] = ("100644", files["scripts/deploy.sh"][1])
+    if fault == "original":
+        original["scripts/deploy.sh"] = ("100755", b"other wrapper")
+    base = node(None, original, "B")
+    monkeypatch.setattr(runtime_surface, "_AM_IOS_BASE", None if fault == "pending" else base)
+    if fault == "base":
+        monkeypatch.setattr(runtime_surface, "_AM_IOS_BASE", "f" * 40)
+    if fault in _AM_IOS_TEST_PINS:
+        assert fault is not None
+        target[fault] = (target[fault][0], b"unreviewed")
+    elif fault == "missing":
+        target["scripts/AGENTS.md"] = original["scripts/AGENTS.md"]
+    elif fault == "delete":
+        del target["scripts/AGENTS.md"]
+    elif fault == "extra":
+        target["ios/extra.swift"] = ("100644", b"other source")
+    elif fault == "premature":
+        target[ci] = ("100644", b"unapproved change")
+    return _pinned_publisher_fixture(
+        api,
+        node,
+        base,
+        target,
+        pin,
+        paths,
+        fault,
+        number=2549 if fault == "old-pr" else 3002,
+        branch="other" if fault == "branch" else "codex/ac02-alertmanager-ios-ci-transition",
+    )
+
+
+@pytest.mark.parametrize(
+    "fault,reason",
+    [
+        ("pending", "publisher_am_ios_identity"),
+        ("base", "publisher_am_ios_identity"),
+        ("old-pr", "publisher_am_ios_identity"),
+        ("branch", "publisher_repair_complete_maintenance_delta"),
+        ("extra", "publisher_repair_complete_maintenance_delta"),
+        ("premature", "publisher_repair_complete_maintenance_delta"),
+        ("original", "publisher_am_ios_blob"),
+        ("missing", "publisher_am_ios_inventory"),
+        ("baseline", "publisher_am_ios_baseline"),
+        ("mode", "publisher_am_ios_regular_file"),
+        ("delete", "publisher_am_ios_regular_file"),
+        ("caller-mode", "publisher_am_ios_regular_caller"),
+        ("one-pin", "publisher_am_ios_caller_delta"),
+        ("parent", "publisher_am_ios_caller_delta"),
+        ("caller-extra", "publisher_repair_complete_maintenance_delta"),
+        ("duplicate", "publisher_am_ios_caller_pin"),
+        (".github/workflows/ci.yml", "publisher_am_ios_caller_pin"),
+        (".github/workflows/cd.yml", "publisher_am_ios_caller_pin"),
+        *((p, "publisher_am_ios_blob") for p in sorted(_AM_IOS_TEST_PINS)),
+    ],
+)
+def test_am_ios_repair_rejects_unreviewed_material(
+    monkeypatch: pytest.MonkeyPatch, fault: str, reason: str
+) -> None:
+    from scripts.ci.prometheus_source_image import QualificationError
+
+    api, pr, grant, _ = _am_ios_fixture(monkeypatch, fault)
+    with pytest.raises((QualificationError, ValueError), match=f"^{reason}$"):
+        runtime_surface._publisher_repair_material(
+            api.__getitem__, grant["base"], grant["controller"], grant["callers"], pr
+        )
+
+
+@pytest.mark.parametrize("historical", [False, True])
+def test_am_ios_repair_requires_exact_live_and_historical_delta(
+    monkeypatch: pytest.MonkeyPatch, historical: bool
+) -> None:
+    from scripts.ci.prometheus_source_image import QualificationError
+
+    api, pr, grant, paths = _am_ios_fixture(monkeypatch)
+    read = api.__getitem__
+    runtime_surface._publisher_repair_material(
+        read, grant["base"], grant["controller"], grant["callers"], pr
+    )
+    if historical:
+        pr.update(state="closed", merged=True)
+        paths.update((".github/workflows/ci.yml", ".github/workflows/cd.yml"))
+    with pytest.raises(QualificationError, match="^publisher_repair_complete_maintenance_delta$"):
+        runtime_surface.require_publisher_repair_paths(paths)
+
+    def verify(changed: set[str], receipt: dict[str, str]) -> None:
+        runtime_surface.require_dispatched_publisher_repair_paths(
+            read, 3002, receipt, changed, historical=historical
+        )
+
+    verify(paths, grant)
+    for invalid in (set(), paths - {"scripts/ops/verify_staging_dispatch.py"}, paths | {"extra"}):
+        with pytest.raises(QualificationError, match="^publisher_am_ios_reader_delta$"):
+            verify(invalid, grant)
+    with pytest.raises(QualificationError, match="^publisher_am_ios_reader_identity$"):
+        verify(paths, {**grant, "controller": grant["base"]})
+    pr["number"] = True
+    with pytest.raises(QualificationError, match="^publisher_am_ios_reader_identity$"):
+        verify(paths, grant)
+
+
+def test_am_ios_pending_base_does_not_capture_missing_grant(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from scripts.ci.prometheus_source_image import QualificationError
+
+    monkeypatch.setattr(runtime_surface, "_AM_IOS_BASE", None)
+    # Without a base, the verifier remains on its original fail-closed reader.
+    with pytest.raises(QualificationError, match="^publisher_history_reader_identity$"):
+        runtime_surface.require_dispatched_publisher_repair_paths(
+            {}.__getitem__, 3003, {}, {"scripts/ops/verify_staging_dispatch.py"}, historical=False
+        )
+
+
+def test_am_ios_neighbor_retains_ordinary_maintenance_limits(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from scripts.ci.prometheus_source_image import QualificationError
+
+    api, pr, grant, _ = _am_ios_fixture(monkeypatch)
+    pr["head"]["ref"] = "codex/ordinary-maintenance"
+    changed = {"scripts/ci/check_docker_runtime_dependency_surface.py"}
+    runtime_surface.require_dispatched_publisher_repair_paths(
+        api.__getitem__, 3002, grant, changed, historical=False
+    )
+    changed.add("scripts/ops/verify_staging_dispatch.py")
+    with pytest.raises(QualificationError, match="^publisher_repair_complete_maintenance_delta$"):
+        runtime_surface.require_dispatched_publisher_repair_paths(
+            api.__getitem__, 3002, grant, changed, historical=False
+        )
+
+
+@pytest.mark.parametrize("event", ["pull_request", "push"])
+def test_caddy_2507_routes_checkpoint_and_am_changes_to_existing_repair(
+    monkeypatch: pytest.MonkeyPatch, event: str
+) -> None:
+    from unittest.mock import Mock
+    from scripts.ci.prometheus_source_image import QualificationError
+
+    branch = "codex/obs2a-rolling-staging-30d"
+    assert branch not in runtime_surface.CADDY_PR_NUMBERS
+    assert {
+        "scripts/verify_premium_alias_telemetry.py",
+        "tests/test_notify_premium_alias_checkpoint_failure.py",
+        "tests/test_alertmanager_compress_publication.py",
+        ".secrets.baseline",
+    } <= runtime_surface._OTEL_REPAIR_PATHS
+    historical = event == "push"
+    base, head, squash = "b" * 40, "a" * 40, "c" * 40
+    pr = {"number": 2507, "head": {"ref": branch, "sha": head}, "merge_commit_sha": squash}
+    grant = {"base": base, "producer_head": head, "producer_run": "42"}
+    ordinary = Mock(side_effect=AssertionError("selected repair used ordinary receiver"))
+    dispatch, run = Mock(return_value=grant), Mock()
+    monkeypatch.setattr(runtime_surface, "_caddy_ordinary_pr", ordinary)
+    monkeypatch.setattr(runtime_surface, "publisher_repair_dispatch", dispatch)
+    monkeypatch.setattr(runtime_surface, "publisher_repair_run", run)
+    selected = squash if historical else head
+    endpoints: dict[str, Any] = {}
+    read = endpoints.__getitem__
+    result = runtime_surface._caddy_repair_pr(
+        read, pr, selected, event, {"before": base}, "caddy-contract"
+    )
+    assert result["publisher_repair"] == grant
+    dispatch.assert_called_once_with(read, pr, historical=historical, current_event=False)
+    run.assert_called_once_with(
+        read, grant, selected, "frontend-ci.yml", "caddy-contract", current_step="caddy-contract"
+    )
+    for number, name in ((2507, "other"), (2508, branch), (2507.0, branch)):
+        with pytest.raises(QualificationError, match="publisher_2507_reader_identity"):
+            runtime_surface._caddy_repair_pr(
+                read,
+                {**pr, "number": number, "head": {"ref": name}},
+                selected,
+                event,
+                {"before": base},
+                "caddy-contract",
+            )
+    ordinary.assert_not_called()
+    assert dispatch.call_count == run.call_count == 1
 
 
 @pytest.mark.parametrize(
@@ -10155,7 +12444,13 @@ class _BackendPolicyFixture:
             "Metadata": {"ImageID": self.image_id},
         }
         self.calls: list[list[str]] = []
-        self.packages = "dpkg\t1.21.23\nbase-files\t12\n"
+        self.packages = (
+            "dpkg\t1.21.23\tamd64\tinstall ok installed\n"
+            "base-files\t12\tamd64\tinstall ok installed\n"
+            "libc-bin\t2.36-9+deb12u15\tamd64\tinstall ok installed\n"
+            "libc6\t2.36-9+deb12u15\tamd64\tinstall ok installed\n"
+        )
+        self.locales = "C\nC.utf8\nPOSIX\n"
         self.probe_error: RuntimeError | None = None
         self.inert = (
             Path(__file__).resolve().parents[1] / "trivy" / "ignore-policy.rego"
@@ -10236,15 +12531,18 @@ class _BackendPolicyFixture:
             }.issubset(args[1:-3]), args
             if self.probe_error is not None:
                 raise self.probe_error
-            stdout = self.packages
+            assert "${Architecture}" in args[-1] and "${Status}" in args[-1]
+            assert "exec /usr/bin/locale -a" in args[-1]
+            stdout = self.packages + "--locales--\n" + self.locales
         return subprocess.CompletedProcess(args, 0, stdout=stdout, stderr="")
 
     def prepare(self) -> None:
         runtime_surface._prepare_backend_policy(self.image, staging=self.staging)
 
-    def assert_activated(self) -> None:
-        inactive = b"false  # backend-image: disabled"
-        active = b"true  # backend-image: " + self.image_id.encode()
+    def assert_activated(self, *, glibc: bool = True) -> None:
+        inactive = b'backend_scope := "disabled"  # backend-image: disabled'
+        scope = "dpkg-glibc" if glibc else "dpkg"
+        active = f'backend_scope := "{scope}"  # backend-image: {self.image_id}'.encode()
         assert self.inert.count(inactive) == 1
         assert self.policy.read_bytes() == self.inert.replace(inactive, active)
         assert self.tracked.read_bytes() == self.inert
@@ -10345,7 +12643,7 @@ def test_backend_policy_rejects_source_extraction_before_activation(
         expected_error: type[Exception] = RuntimeError
         diagnostic = "simulated source path found"
     else:
-        case.packages += f"{source_signal}\t1.21.23\n"
+        case.packages += f"{source_signal}\t1.21.23\tamd64\tinstall ok installed\n"
         expected_error = ValueError
         diagnostic = "Backend source packages"
 
@@ -10356,6 +12654,57 @@ def test_backend_policy_rejects_source_extraction_before_activation(
     assert "/usr/share/perl5/Dpkg/Source" in probe[-1]
     assert case.policy.read_bytes() == case.inert
     assert case.tracked.read_bytes() == case.inert
+
+
+@pytest.mark.parametrize("package", ["libc6", "libc-bin"])
+@pytest.mark.parametrize("fault", ["absent", "patched", "architecture", "status", "locale"])
+def test_glibc_scope_requires_both_installed_rows_and_exact_locales(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, package: str, fault: str
+) -> None:
+    case = _BackendPolicyFixture(tmp_path, monkeypatch, "publish")
+    exact = f"{package}\t2.36-9+deb12u15\tamd64\tinstall ok installed\n"
+    replacement = {
+        "absent": "",
+        "patched": exact.replace("deb12u15", "deb12u16"),
+        "architecture": exact.replace("amd64", "arm64"),
+        "status": exact.replace("install ok installed", "deinstall ok config-files"),
+        "locale": exact,
+    }[fault]
+    assert case.packages.count(exact) == 1
+    case.packages = case.packages.replace(exact, replacement)
+    if fault == "locale":
+        case.locales += "en_US.utf8\n"
+    case.prepare()
+    case.assert_activated(glibc=False)
+    runtime_surface._finish_backend_policy(case.image, case.report)
+    assert case.policy.read_bytes() == case.inert
+
+
+@pytest.mark.parametrize(
+    "fault", ["duplicate", "truncated", "version", "status", "empty", "duplicate-locale", "bad"]
+)
+def test_glibc_malformed_evidence_leaves_backend_policy_disabled(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fault: str
+) -> None:
+    case = _BackendPolicyFixture(tmp_path, monkeypatch, "build")
+    if fault == "duplicate":
+        case.packages += case.packages
+    elif fault == "truncated":
+        case.packages += "libc6\t2.36\n"
+    elif fault == "version":
+        case.packages = case.packages.replace("2.36-9+deb12u15", "")
+    elif fault == "status":
+        case.packages = case.packages.replace("install ok installed", "invalid")
+    elif fault == "empty":
+        case.locales = ""
+    elif fault == "duplicate-locale":
+        case.locales += "POSIX\n"
+    else:
+        case.locales += "unexpected detail\n"
+    with pytest.raises(ValueError, match="inventory malformed"):
+        case.prepare()
+    assert case.policy.read_bytes() == case.inert
+    assert not runtime_surface._backend_scan_record().exists()
 
 
 def test_backend_policy_rejects_active_policy_symlink(
@@ -10414,3 +12763,217 @@ def test_retired_backend_policy_preserves_strict_image_checks(
         runtime_surface._finish_backend_policy(case.image, case.report)
         assert case.policy.read_bytes() == strict
         assert not runtime_surface._backend_scan_record().exists()
+
+
+@pytest.mark.parametrize("historical", [False, True])
+@pytest.mark.parametrize(
+    "fault,diagnostic",
+    [
+        (None, None),
+        ("extra", "publisher_repair_complete_maintenance_delta"),
+        ("caller", "publisher_repair_exact_caller_pin_bytes"),
+        ("designation", "publisher_stabilization_designation_bytes"),
+        ("retained-source", "declared_data_value"),
+        ("retained-coordinate", "publisher_ops_caller_coordinates"),
+        ("missing-path", "publisher_ops_complete_reader_delta"),
+        ("foreign-pr", "publisher_ops_reader_identity"),
+        ("foreign-branch", "publisher_ops_reader_identity"),
+        ("wrong-parent", "publisher_ops_designated_chain"),
+    ],
+)
+def test_staging_reader_requires_complete_designated_repair(
+    monkeypatch: pytest.MonkeyPatch, historical: bool, fault: str | None, diagnostic: str | None
+) -> None:
+    from scripts.ci.prometheus_source_image import QualificationError
+
+    api, pr, grant, paths = _publisher_2507_fixture(
+        monkeypatch, historical=historical, fault=fault, ops=True
+    )
+    if fault == "missing-path":
+        paths.remove(".github/workflows/staging-manual.yml")
+    elif fault == "foreign-pr":
+        grant["pr"] = "2702"
+    elif fault == "foreign-branch":
+        pr["head"]["ref"] = "codex/unrelated"
+
+    def verify() -> None:
+        runtime_surface.require_dispatched_publisher_repair_paths(
+            api.__getitem__, pr["number"], grant, paths, historical=historical
+        )
+
+    if fault is None:
+        verify()
+    else:
+        assert diagnostic is not None
+        with pytest.raises(QualificationError, match=f"^{diagnostic}$"):
+            verify()
+
+
+def _seed_otel_native_runs(api: dict[str, Any], fault: str | None) -> None:
+    source = runtime_surface._OTEL_REPAIR_AM_SOURCE
+    branch = runtime_surface._OTEL_REPAIR_BRANCH
+    actor = {"type": "User", "login": "Katsiarynakavaleuskaya", "id": 169792616}
+    repo = {"id": 1043311030, "full_name": runtime_surface.CADDY_REPOSITORY}
+    workflow = ".github/workflows/cd.yml"
+    api["/actions/workflows/cd.yml"] = {"id": 70, "path": workflow}
+    labels = (
+        ("q", "alertmanager-module-qualification"),
+        ("s", "alertmanager-input-inspection"),
+        ("c", "alertmanager-candidate"),
+    )
+    for run_id, (label, name) in enumerate(labels, 1):
+        artifact_id = run_id + 10
+        digest = hashlib.sha256(label.encode()).hexdigest()
+        api[f"/actions/artifacts/{artifact_id}"] = {
+            "id": artifact_id,
+            "name": f"{name}-{run_id}-1",
+            "expired": False,
+            "expires_at": "9999-01-01T00:00:00Z",
+            "digest": "sha256:" + ("0" * 64 if fault == f"zip-{label}" else digest),
+            "workflow_run": {
+                "id": run_id,
+                "head_sha": source,
+                "head_branch": branch,
+                "repository_id": 1043311030,
+                "head_repository_id": 1043311030,
+            },
+        }
+        path = f"/actions/runs/{run_id}/attempts/1"
+        api[path] = {
+            "id": run_id,
+            "workflow_id": 70,
+            "path": workflow,
+            "event": "workflow_dispatch",
+            "run_attempt": 1,
+            "repository": repo,
+            "head_repository": repo,
+            "head_sha": source,
+            "head_branch": branch,
+            "status": "completed",
+            "conclusion": "success",
+            "actor": dict(actor),
+            "triggering_actor": dict(actor),
+        }
+        job = {
+            "id": run_id + 20,
+            "name": name + "-build" if label == "c" else name,
+            "run_id": run_id,
+            "run_attempt": 1,
+            "head_sha": source,
+            "head_branch": branch,
+            "status": "completed",
+            "conclusion": "success",
+        }
+        api[path + "/jobs?per_page=100&page=1"] = {"total_count": 1, "jobs": [job]}
+    first = api["/actions/runs/1/attempts/1"]
+    support = api["/actions/runs/2/attempts/1/jobs?per_page=100&page=1"]["jobs"][0]
+    if fault == "actor":
+        first["actor"]["login"] = "unrelated"
+    elif fault == "trigger":
+        first["triggering_actor"]["id"] = 169792616.0
+    elif fault == "job":
+        support["id"] = 33
+    elif fault == "job-branch":
+        support["head_branch"] = "main"
+    elif fault == "source":
+        api["/actions/artifacts/12"]["workflow_run"]["head_sha"] = "f" * 40
+    elif fault == "expired":
+        api["/actions/artifacts/13"]["expires_at"] = "2001-01-01T00:00:00Z"
+    elif fault == "branch":
+        first["head_branch"] = "main"
+    elif fault == "attempt":
+        first["run_attempt"] = 2
+    elif fault == "candidate-failure":
+        api["/actions/runs/3/attempts/1"]["conclusion"] = "failure"
+
+
+@pytest.mark.parametrize("caller", ["ci-lint", "shared-pr"])
+@pytest.mark.parametrize("fault", [None, "job-branch"])
+def test_staging_reader_requires_native_predecessor_before_successor(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caller: str, fault: str | None
+) -> None:
+    import shutil
+    import time
+    from scripts.ci import fetch_docker_source_artifacts as fetcher
+    from scripts.ci.prometheus_source_image import QualificationError
+
+    root = tmp_path / "history"
+    rows, pr, grant, _ = _publisher_2507_fixture(
+        monkeypatch, historical=True, ops=True, repository=root
+    )
+    _seed_otel_native_runs(rows, fault)
+    pr["merged_at"] = "2026-12-21T13:00:00Z"
+    squash = pr["merge_commit_sha"]
+    rows[f"/commits/{squash}/pulls?per_page=2"] = [{"number": pr["number"]}]
+    controller = grant["controller"]
+    for path in fetcher._ALERT_CALLERS:
+        oid = _fixture_git(root, "rev-parse", f"{controller}:{path}").decode().strip()
+        rows[f"/contents/{path}?ref={controller}"] = {
+            **rows["/git/blobs/" + oid],
+            "path": path,
+            "type": "file",
+        }
+    selected = {
+        "source": runtime_surface._OTEL_REPAIR_AM_SOURCE,
+        "run": 3,
+        "artifact": 13,
+        "zip_sha256": hashlib.sha256(b"c").hexdigest(),
+        "graph": {"manifest": {"digest": "sha256:" + "2" * 64}},
+    }
+    monkeypatch.setenv("ALERTMANAGER_CALLER_KIND", caller)
+    monkeypatch.setattr(fetcher, "_alertmanager_accepted_producer", lambda: selected)
+    # Model the hosted grant inventory only. Keep real dispatch, native producer
+    # validation, path validation and the complete historical K/W comparison.
+    observed: list[str] = []
+
+    def records(
+        read: Callable[[str], Any],
+        record: dict[str, Any],
+        data: dict[str, str],
+        horizon: str,
+        *,
+        renewal_originals: object,
+    ) -> list[dict[str, str]]:
+        assert record == pr and renewal_originals is None and horizon
+        return [{**data, "created": "2026-12-21T12:00:00Z"}]
+
+    def completed(
+        read: Callable[[str], Any], record: dict[str, Any], receipt: dict[str, str]
+    ) -> None:
+        assert record == pr and receipt["controller"] == controller
+        observed.append(receipt["callers"])
+
+    monkeypatch.setattr(runtime_surface, "_publisher_dispatch_inventory", records)
+    monkeypatch.setattr(runtime_surface, "publisher_repair_completed_reads", completed)
+    prefix = "/repos/" + runtime_surface.CADDY_REPOSITORY
+
+    class Reader:
+        deadline = time.monotonic() + 60
+
+        def json(self, path: str) -> Any:
+            assert path.startswith(prefix)
+            return rows[path.removeprefix(prefix)]
+
+        def raw(self, path: str) -> bytes:
+            return json.dumps(self.json(path)).encode()
+
+        def _capture(self, argv: list[str], maximum: int, *, environment: dict[str, str]) -> bytes:
+            assert argv[0] == shutil.which("git")
+            raw = subprocess.run(
+                argv, env=environment, capture_output=True, check=True, timeout=10
+            ).stdout
+            assert len(raw) <= maximum
+            return raw
+
+    def replay() -> str:
+        return fetcher._alertmanager_publisher_history(
+            Reader(), root, grant["base"], squash, "a" * 40
+        )
+
+    if fault:
+        with pytest.raises(QualificationError, match="^publisher_2507_original_job_archive$"):
+            replay()
+        assert not observed
+    else:
+        assert replay() == controller
+        assert observed == [grant["callers"]]

@@ -158,92 +158,85 @@ class NutritionService: ObservableObject {
     apiKeyProvider: @escaping @Sendable () -> String? = { AppStoreScreenshotContext.previewProKey ?? ProKeyProvider.value() },
     dailyService: ProDailyNutritionServicing? = nil
   ) {
-    let resolvedAPIClient = apiClient ?? APIClient(baseURL: AppConfig.baseURL())
+    let resolvedAPIClient = apiClient ?? APIClient(baseURL: AppConfig.baseURL(), httpClient: HTTPClient.isolated())
     self.apiClient = resolvedAPIClient
     self.profileProvider = profileProvider ?? DefaultProfileProvider()
     self.apiKeyProvider = apiKeyProvider
     self.dailyService = dailyService ?? DefaultProDailyNutritionService(apiClient: resolvedAPIClient)
   }
 
-  func fetchNutritionData(for date: Date = Date()) async {
-    await MainActor.run {
-      isLoading = true
-      issue = nil
-    }
+  @Published private(set) var dataID: UUID?
+  private var requestID = UUID()
 
+  func fetchNutritionData(for date: Date = Date(), account: AccountProfileModel? = nil) async {
+    let request = UUID()
+    requestID = request
+    let source = account?.dataID
+    dataID = source
+    isLoading = true
+    issue = nil
+    nutritionData = nil
+    defer { if request == requestID { isLoading = false } }
     if AppStoreScreenshotContext.isEnabled {
-      await MainActor.run {
-        self.loadMockData()
-        self.issue = nil
-        self.isLoading = false
-      }
+      loadMockData()
       return
     }
-
+    guard let apiKey = apiKeyProvider(), !apiKey.isEmpty else {
+      issue = .missingProKey
+      return
+    }
+    let currentProfile = account == nil ? profileProvider.proNutritionProfile() : account?.plateProfile
+    guard let profile = currentProfile else {
+      issue = .missingProfile
+      return
+    }
+    let transport: ProDailyNutritionServicing
+    if let account {
+      // Use the account's verified origin and isolated HTTP client. The daily
+      // service supplies only its own PRO credential, never the account bearer.
+      guard let scoped = account.dailyService else {
+        issue = .missingProfile
+        return
+      }
+      transport = scoped
+    } else {
+      transport = dailyService
+    }
     do {
-      guard let apiKey = apiKeyProvider(), !apiKey.isEmpty else {
-        await MainActor.run {
-          self.issue = .missingProKey
-          self.isLoading = false
-        }
-        return
-      }
-
-      guard let profile = profileProvider.proNutritionProfile() else {
-        await MainActor.run {
-          self.issue = .missingProfile
-          self.isLoading = false
-        }
-        return
-      }
-
-      let lang = profileProvider.languageCode()
-      let nutritionData = try await dailyService.fetchDailyNutrition(
-        date: date,
-        profile: profile,
-        lang: lang,
-        apiKey: apiKey
+      let result = try await transport.fetchDailyNutrition(
+        date: date, profile: profile, lang: profileProvider.languageCode(), apiKey: apiKey
       )
-
-      await MainActor.run {
-        self.nutritionData = nutritionData
-        self.isLoading = false
-      }
+      guard request == requestID, source == account?.dataID, !Task.isCancelled else { return }
+      nutritionData = result
     } catch let apiError as APIError {
-      await MainActor.run {
-        let mapped: PlateLoadIssue
-        switch apiError {
-        case .api(let statusCode, let message):
-          if statusCode == 401 {
-            mapped = .unauthorized
-          } else if statusCode == 403 {
-            mapped = .forbidden
-          } else {
-            mapped = .api(statusCode: statusCode, message: message)
-          }
-        case .validation(let validation):
-          let firstMessage = validation.detail.first?.msg ?? "Validation error"
-          mapped = .validation(message: firstMessage)
-        case .transport(let message):
-          mapped = .transport(message: message)
-        case .decodingFailed(let message):
-          mapped = .decoding(message: message)
-        case .emptyResponse(let statusCode):
-          mapped = .api(statusCode: statusCode, message: "Empty response")
-        default:
-          mapped = .unknown(message: apiError.localizedDescription)
+      guard request == requestID, source == account?.dataID, !Task.isCancelled else { return }
+      let mapped: PlateLoadIssue
+      switch apiError {
+      case .api(let statusCode, let message):
+        if statusCode == 401 {
+          mapped = .unauthorized
+        } else if statusCode == 403 {
+          mapped = .forbidden
+        } else {
+          mapped = .api(statusCode: statusCode, message: message)
         }
-        mapped.logRawIfNeeded()
-        self.issue = mapped
-        self.isLoading = false
+      case .validation(let validation):
+        let firstMessage = validation.detail.first?.msg ?? "Validation error"
+        mapped = .validation(message: firstMessage)
+      case .transport(let message):
+        mapped = .transport(message: message)
+      case .decodingFailed(let message):
+        mapped = .decoding(message: message)
+      case .emptyResponse(let statusCode):
+        mapped = .api(statusCode: statusCode, message: "Empty response")
+      default:
+        mapped = .unknown(message: apiError.localizedDescription)
       }
+      if account == nil { mapped.logRawIfNeeded() }
+      issue = mapped
     } catch {
-      await MainActor.run {
-        let mapped: PlateLoadIssue = .unknown(message: error.localizedDescription)
-        mapped.logRawIfNeeded()
-        self.issue = mapped
-        self.isLoading = false
-      }
+      guard request == requestID, source == account?.dataID, !Task.isCancelled else { return }
+      issue = .unknown(message: "Request failed")
     }
   }
 

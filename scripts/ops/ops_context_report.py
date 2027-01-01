@@ -8,7 +8,7 @@ import hashlib
 import json
 import re
 import shutil
-import subprocess  # nosec B404: # stdlib subprocess required for bounded native Git commit recognition (remove-by: 2026-12-21, ref: PR-2494)
+import subprocess  # nosec B404: # stdlib subprocess required for bounded native Git commit recognition (remove-by: 2027-01-21, ref: PR-2507)
 import sys
 from datetime import datetime, timezone
 from pathlib import Path
@@ -226,7 +226,7 @@ def git_revision(root: Path) -> str:
     if binary is None or not Path(binary).is_absolute():
         raise ReportError("GIT_UNAVAILABLE")
     try:
-        result = subprocess.run(  # nosec B603: # system Git, fixed argv/cwd/env, closed input and diagnostics, 5s bound and SHA validation (remove-by: 2026-12-21, ref: PR-2494)
+        result = subprocess.run(  # nosec B603: # system Git, fixed argv/cwd/env, closed input and diagnostics, 5s bound and SHA validation (remove-by: 2027-01-21, ref: PR-2507)
             [binary, "--no-replace-objects", "rev-parse", "--verify", "HEAD^{commit}"],
             cwd=root,
             env={

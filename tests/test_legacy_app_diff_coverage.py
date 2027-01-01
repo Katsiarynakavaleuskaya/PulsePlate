@@ -1,8 +1,4 @@
-# -*- coding: utf-8 -*-
-"""
-RU: Тесты для diff-coverage по legacy_app.py (точечно исполняем ветки из CI missing-list).
-EN: Tests for diff-coverage on legacy_app.py (execute branches reported missing by CI).
-"""
+"""Regression coverage for the canonical application and retained compatibility routes."""
 
 from __future__ import annotations
 
@@ -30,7 +26,6 @@ import app.services.legacy_premium_weekly_plan as weekly_plan_service
 from app.services import insight_compat
 from app.services import scheduler_access
 from app.services import pro_nutrition_plate as plate_service
-import legacy_app
 from tests.helpers.module_resolve import resolve_module
 
 
@@ -265,9 +260,8 @@ def test_week_plan_response_builder_filters_and_normalizes_malformed_values() ->
     assert non_numeric_response.adherence_score == 0.0
 
 
-def test_language_cookie_has_samesite_and_secure_guard() -> None:
+def test_language_cookie_has_samesite_and_secure_guard(client: TestClient) -> None:
     """Security: language cookie must include SameSite and Secure-on-HTTPS guard."""
-    client = TestClient(legacy_app.app)
     resp = client.get("/legacy/bmi-calculator")
     assert resp.status_code == 200
     assert "SameSite=Lax" in resp.text
@@ -764,12 +758,6 @@ def test_week_plan_registration_requires_api_key_dependency(
         match="Legacy premium weekly-plan API key dependency is unavailable",
     ):
         app_main._include_legacy_premium_weekly_plan_router_if_needed(FastAPI())
-
-
-def test_legacy_plate_dependency_bindings_remain_retired() -> None:
-    """Plate dependency ownership remains outside the legacy facade."""
-    assert not hasattr(legacy_app, "PlateServiceDependencies")
-    assert not hasattr(legacy_app, "_plate_deps")
 
 
 def test_build_fallback_plate_invalid_fiber_uses_fiber_min() -> None:

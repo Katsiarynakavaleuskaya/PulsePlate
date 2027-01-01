@@ -1,7 +1,11 @@
 import { useState, useCallback } from 'react';
 import { useTranslation } from 'react-i18next';
-import { getTargets, getWeeklyPlan } from '../api/premium';
-import type { TargetsRequest, TargetsApiResponse } from '../api/premium';
+import {
+  getTargets,
+  getWeeklyPlan,
+  type TargetsRequest,
+  type TargetsApiResponse,
+} from '../api/premium';
 import type { ProWeekPlanRequest } from '../api/premium/weekly-plan';
 import { normalizeWeekPlan } from '../features/weekly-plan/model/adapter';
 import type { WeekPlanVM } from '../features/weekly-plan/model/types';

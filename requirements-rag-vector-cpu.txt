@@ -80,7 +80,7 @@ packaging==26.3
     #   onnxruntime
 pgvector==0.5.0
     # via -r requirements-rag-vector-cpu.in
-pillow==13.0.0
+pillow==13.0.0+pulseplate.1
     # via
     #   -c requirements.txt
     #   fastembed

@@ -115,28 +115,18 @@ boundary.
 | Функция        | Endpoint                        | Статус           | Runtime guard / tier classification | Код-доказательство                        |
 | -------------- | ------------------------------- | ---------------- | ----------------------------------- | ----------------------------------------- |
 | Weekly plan    | `/api/v1/premium/plan/week-flexible` | ⚠️ deprecated | PRO tier bridge | `app/routers/premium_week.py:290`         |
-| Targets        | `/api/v1/premium/targets`       | ⚠️ legacy shim   | PRO-class; legacy API-key guard | `app/routers/legacy_premium_nutrition.py:75` |
-| Daily plate    | `/api/v1/premium/plate`         | ⚠️ legacy shim   | PRO-class; legacy API-key guard | `app/routers/legacy_premium_nutrition.py:35` |
-| BMR            | `/api/v1/premium/bmr`           | ⚠️ legacy shim   | Legacy API-key guard + `FEATURE_PREMIUM_NUTRITION` | `app/routers/legacy_premium_nutrition.py` |
-| Nutrient gaps  | `/api/v1/premium/gaps`          | ⚠️ legacy shim   | PRO-class; legacy API-key guard | `app/routers/legacy_premium_nutrition.py` |
-| BMR root alias | `/premium_bmr`                  | ⚠️ legacy public exception | No API-key dependency; `FEATURE_PREMIUM_NUTRITION` required | `app/routers/legacy_premium_nutrition.py` |
-| Targets root alias | `/premium_targets`            | ⚠️ legacy shim   | Legacy API-key guard | `app/routers/legacy_premium_nutrition.py` |
+| BMR root alias | `/premium_bmr` | ⚠️ legacy public exception | Public with `FEATURE_PREMIUM_NUTRITION` required | `app/routers/legacy_premium_nutrition.py:21` |
+| Targets root alias | `/premium_targets` | ⚠️ legacy shim | Legacy API-key guard | `app/routers/legacy_premium_nutrition.py:27` |
 
 > ⚠️ **Примечание:** Endpoints под `/premium/*`, которые **фактически требуют VIP tier**, не относятся к PRO и перечислены в разделе VIP (см. секцию "Deprecated aliases with wrong namespace").
 >
-> ⚠️ **Ключевое понимание:**
-> `/premium/*` endpoints are deprecated PRO-class compatibility surfaces unless
-> explicitly listed in the VIP wrong-namespace section. Runtime enforcement on
-> this legacy family is the legacy API-key guard, not `require_pro_tier()`,
-> except for `/premium_bmr`, which remains a historical public route-shape
-> exception.
-> `/premium_bmr` is a historical root alias and remains a route-shape compatibility
-> exception until a dedicated auth/contract migration PR owns that behavior change.
-> All three canonical/retained BMR routes share the same request-time feature gate and canonical service;
-> the public exception does not bypass feature availability.
-> The Web Nutrition Setup now consumes canonical `/api/v1/pro/nutrition/bmr`.
-> The four versioned aliases remain live until the separately tracked 30-day
-> exact-zero traffic gate passes; the two root aliases have a separate sunset decision.
+> [LEGACY-FINAL-2B](../roadmap/BACKLOG_LEDGER.md#ledger-p2-premium-nutrition-alias-retirement)
+> removes POST `/api/v1/premium/{bmr,targets,plate,gaps}`. Each returns 404.
+> Use the corresponding `/api/v1/pro/nutrition/*` routes with PRO access.
+> Web Nutrition Setup uses a server session. A legacy key alone can receive
+> 403 from `require_pro_tier()` even if a legacy handler accepted it.
+> Both BMR handlers share the request-time feature gate and canonical service.
+> Any change to either root alias requires a separate decision.
 
 ### Что НЕ входит
 

@@ -59,7 +59,7 @@ class TestTargetedCoverage:
         assert "bmi" in result
         assert "category" in result
 
-    def test_premium_bmr_notes_path(self) -> None:
+    def test_premium_bmr_notes_path(self, pro_headers: dict[str, str]) -> None:
         """Test premium BMR endpoint notes path - covers lines 684, 747-756."""
         data = {
             "weight_kg": 70.0,
@@ -71,11 +71,10 @@ class TestTargetedCoverage:
             "lang": "en",
         }
 
-        response = self.client.post(
-            "/api/v1/premium/bmr", json=data, headers={"X-API-Key": "test-key"}
-        )
+        response = self.client.post("/api/v1/pro/nutrition/bmr", json=data, headers=pro_headers)
         assert response.status_code == 200
 
+        assert response.headers["content-type"].startswith("application/json")
         result = response.json()
         assert "notes" in result
         # Should have katch note since bodyfat is provided
@@ -96,7 +95,7 @@ class TestTargetedCoverage:
         response = self.client.get("/api/v1/health")
         assert response.status_code == 200
 
-    def test_nutrient_gaps_endpoint(self) -> None:
+    def test_nutrient_gaps_endpoint(self, pro_headers: dict[str, str]) -> None:
         """Test nutrient gaps endpoint - covers lines 1018-1027, 1055, 1100-1109."""
         data = {
             "consumed_nutrients": {"protein_g": 50, "fat_g": 70, "carbs_g": 250},
@@ -115,11 +114,8 @@ class TestTargetedCoverage:
             },
         }
 
-        response = self.client.post(
-            "/api/v1/premium/gaps", json=data, headers={"X-API-Key": "test-key"}
-        )
-        # This might fail due to missing dependencies, but that's OK for coverage
-        assert response.status_code in [200, 424, 500, 503]
+        response = self.client.post("/api/v1/pro/nutrition/gaps", json=data, headers=pro_headers)
+        assert response.status_code == 200
 
     def test_weekly_menu_endpoint(self) -> None:
         """Test weekly menu endpoint - covers lines 1136, 1158, 1187-1196."""
@@ -143,7 +139,7 @@ class TestTargetedCoverage:
         # This might fail due to missing dependencies, but that's OK for coverage
         assert response.status_code in [200, 424, 500, 503]
 
-    def test_who_targets_endpoint(self) -> None:
+    def test_who_targets_endpoint(self, pro_headers: dict[str, str]) -> None:
         """Test WHO targets endpoint - covers lines 1235-1236, 1279-1280."""
         data = {
             "sex": "male",
@@ -159,13 +155,10 @@ class TestTargetedCoverage:
             "life_stage": "adult",
         }
 
-        response = self.client.post(
-            "/api/v1/premium/targets", json=data, headers={"X-API-Key": "test-key"}
-        )
-        # This might fail due to missing dependencies, but that's OK for coverage
-        assert response.status_code in [200, 424, 500, 503]
+        response = self.client.post("/api/v1/pro/nutrition/targets", json=data, headers=pro_headers)
+        assert response.status_code == 200
 
-    def test_premium_plate_endpoint(self) -> None:
+    def test_premium_plate_endpoint(self, pro_headers: dict[str, str]) -> None:
         """Test premium plate endpoint - covers lines 1307-1308, 1332."""
         data = {
             "sex": "male",
@@ -180,11 +173,8 @@ class TestTargetedCoverage:
             "diet_flags": [],
         }
 
-        response = self.client.post(
-            "/api/v1/premium/plate", json=data, headers={"X-API-Key": "test-key"}
-        )
-        # This might fail due to missing dependencies, but that's OK for coverage
-        assert response.status_code in [200, 424, 500, 503]
+        response = self.client.post("/api/v1/pro/nutrition/plate", json=data, headers=pro_headers)
+        assert response.status_code == 200
 
 
 if __name__ == "__main__":

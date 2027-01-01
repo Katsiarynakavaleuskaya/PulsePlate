@@ -126,7 +126,16 @@ nonisolated public final class APIClient: APIClientProtocol, Sendable {
         path: String,
         headers: [String: String]
     ) async throws -> Response {
-        var request = URLRequest(url: baseURL.appendingPathComponent(normalizePath(path)))
+        // Keep query separators out of appendingPathComponent's path escaping.
+        guard let route = URLComponents(string: path),
+              route.scheme == nil, route.host == nil, route.fragment == nil,
+              var url = URLComponents(
+                  url: baseURL.appendingPathComponent(normalizePath(route.path)),
+                  resolvingAgainstBaseURL: false
+              ) else { throw APIError.invalidResponse }
+        url.percentEncodedQuery = route.percentEncodedQuery
+        guard let destination = url.url else { throw APIError.invalidResponse }
+        var request = URLRequest(url: destination)
         request.httpMethod = "GET"
         request.setValue("application/json", forHTTPHeaderField: "Accept")
 

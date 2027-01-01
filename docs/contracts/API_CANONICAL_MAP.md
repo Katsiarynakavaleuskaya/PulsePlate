@@ -9,20 +9,116 @@ Use these sources in order:
 1. Backend OpenAPI generated from `app.main.app` for routes currently exposed in schema
 2. `docs/contracts/PRODUCT_TIER_MAP.md` for tier and namespace semantics
 3. `docs/contracts/OPENAPI_PATHS_AUDIT.md` for historical audit evidence
-4. `docs/contracts/PAYMENTS_RU_BY_IOS_BASELINE.md:27`, `app/routers/billing.py:215`, and `legacy_app.py:709` for the additive Apple verify seam `/api/v1/billing/apple/verify-receipt`
+4. `docs/contracts/PAYMENTS_RU_BY_IOS_BASELINE.md:27`, `app/routers/billing.py:346`, and `app/routers/billing.py:106` for the additive Apple verify seam `/api/v1/billing/apple/verify-receipt`
 5. `docs/roadmap/BACKLOG_LEDGER.md` for planned or deferred target-state work
 
 Billing evidence note:
-- `docs/contracts/PAYMENTS_RU_BY_IOS_BASELINE.md` is the contract lock for B1 baseline. Apple verify seam: `app/routers/billing.py`, `legacy_app.py:709`. RU/BY manual rails: `app/routers/pro_payments.py`. Webhook signature contract: `app/services/payments_activation.validate_webhook_signature`. B1 scope closed; B2 (Apple verify full activation) deferred.
+- `docs/contracts/PAYMENTS_RU_BY_IOS_BASELINE.md` is the contract lock for B1 baseline. Apple verify seam: `app/routers/billing.py`, `app/routers/billing.py:106`. RU/BY manual rails: `app/routers/pro_payments.py`. Webhook signature contract: `app/services/payments_activation.validate_webhook_signature`. B1 scope closed; B2 (Apple verify full activation) deferred.
 
 ## Rules
 
-1. Repo-wide canonical namespaces are `/api/v1/bmi/*` (FREE), `/api/v1/pro/*` (PRO), and `/api/v1/vip/*` (VIP); `/api/v1/insight` and the additive Apple verify seam `/api/v1/billing/apple/verify-receipt` are canonical exceptions outside the tier namespace families (evidence: `docs/contracts/PAYMENTS_RU_BY_IOS_BASELINE.md:27`, `app/routers/billing.py:215`, `legacy_app.py:709`, `docs/roadmap/BACKLOG_LEDGER.md:61`).
+1. Repo-wide canonical namespaces are `/api/v1/bmi/*` (FREE), `/api/v1/pro/*` (PRO), and `/api/v1/vip/*` (VIP); `/api/v1/insight` and the additive Apple verify seam `/api/v1/billing/apple/verify-receipt` are canonical exceptions outside the tier namespace families (evidence: `docs/contracts/PAYMENTS_RU_BY_IOS_BASELINE.md:27`, `app/routers/billing.py:346`, `app/routers/billing.py:106`, `docs/roadmap/BACKLOG_LEDGER.md:61`).
 2. `/api/v1/premium/*` is a compatibility surface only. It is not a separate product tier and must delegate to canonical paths when a canonical replacement exists.
 3. Planned routes must stay marked as planned or additive until runtime rollout and OpenAPI exposure are real.
 4. README may summarize capability areas, but this file is the operator-facing route map.
 5. Web and iOS remain thin adapters and must not invent alternative route semantics.
 6. FitChef umbrella foundation work must preserve the live `/api/v1/insight/fitchef*` canon until a dedicated additive contract PR promotes future structured-coach paths.
+
+## Native account operations
+
+The following exact operations are tier-independent exceptions. Their OpenAPI
+visibility is stable while account login and self-read are disabled by default.
+See `app/routers/account.py:48` and the
+[principal contract](../security/AUTHENTICATED_PRINCIPAL_MAPPING.md).
+
+| Method and path | Input | Result |
+| --- | --- | --- |
+| POST `/api/v1/auth/apple/start` | No credential | Single-use state, nonce and expiry |
+| POST `/api/v1/auth/apple/exchange` | State, code and identity token | Independent opaque Bearer session and expiry |
+| GET `/api/v1/account/me` | AccountBearer | Own opaque account reference and active status |
+| POST `/api/v1/auth/logout` | AccountBearer | 204, revoke only this token, also while login is off |
+| GET `/api/v1/account/profile` | AccountBearer | Empty or confirmed profile, current revision and write availability |
+| POST `/api/v1/account/profile/preview` | AccountBearer, base revision and changes | Validated proposal for five minutes, with no change to confirmed data |
+| POST `/api/v1/account/profile/confirm` | AccountBearer, preview reference and operation ID | Accepted revision and current state, including on exact retry |
+| POST `/api/v1/account/profile/restrict` | AccountBearer, base revision, target version and action | Pause or withdraw a goal, or revoke its named permission |
+
+The account router owns these operations (`app/routers/account.py:213`).
+The server binds the owner to the locked SEC-AUTH session for each operation.
+The initial revision is zero. The first review requires explicit activity,
+nutrition goal, units and observed age alongside sex, height and weight.
+Keep measurements numeric in centimetres and kilograms, with up to three
+decimal places. A partial edit preserves omitted fields. For diet flags,
+`null` clears the selection and `[]` records an explicitly empty list.
+
+Coaching is optional. A new goal never inherits permission.
+Its period includes the first UTC day and excludes the end day.
+A new goal already expired at preview returns 422. If it expires before
+the first confirmation, the server returns 409 even within the five-minute
+preview window.
+Changing the nutrition goal pauses active coaching until a separate review.
+A permission for planning prompts grants no diary, billing or external AI
+access. The profile operations do not invoke FitChef or change a meal plan.
+
+A restriction that changes state requires the current `base_revision`.
+Repeating a restriction already in effect for that target returns current state.
+After a 409, reload and target the latest revision before trying again.
+
+After a lost response, retry the same confirmation with the same operation ID
+while writes are enabled and within seven days of acceptance.
+A stale revision, unavailable preview or reuse of a retained operation ID
+for another preview returns 409. Expiry never
+reactivates a consumed preview. At 1,000 unexpired receipts per account, new
+confirmations return 503 until space opens. This limit does not block exact
+retries, reads or restrictions.
+Display the returned current state even if its revision exceeds the receipt.
+Responses are private and use `Cache-Control: no-store`.
+The default-off `FEATURE_ACCOUNT_PROFILE` enables preview and confirm.
+Disabling it returns 403 for preview and confirm, including exact retries.
+Authenticated owners can still read the committed state and apply restrictions.
+Re-enabling writes does not restart the seven-day receipt window.
+Profile revisions must remain exact in JavaScript. From revision `2^53 - 4`,
+preview and new confirmations return 503 to reserve the final three revisions
+for pause, permission revocation and withdrawal.
+
+### Native account profile export, deletion and retention
+
+Use `export_profile` and `purge_profile` in `app/services/account_profile.py`
+only with the owner's active SEC-AUTH session. Keep credentials and exported
+data out of logs and ordinary support records. These helpers cover the profile,
+current and prior goal versions, associated permission state, pending changes
+and operation receipts. Export omits account and preview handles.
+Purge removes all four sets of rows together. It leaves login, subscriptions
+and unrelated account data intact. A pause or permission withdrawal preserves
+the owner's ability to read their profile.
+
+Previews cease to authorize confirmation after five minutes. Confirmation
+receipts support exact retries while writes are enabled for up to seven days
+after acceptance. Each account can retain at most 1,000 receipts.
+The next successful profile transaction for that owner removes expired
+previews and receipts. An inactive account may
+therefore retain expired rows until cleanup or purge. Confirmed state and
+version links persist through the profile lifetime.
+Before public enablement, review retention and recovery for the deployment.
+
+#### Recovery from a pre-revocation backup
+
+Keep the restored environment isolated with both `FEATURE_ACCOUNT_APPLE_SIGN_IN`
+and `FEATURE_ACCOUNT_PROFILE` off. A backup alone cannot establish which
+permissions, accounts or records were revoked or deleted after its timestamp.
+Independently verify an upper bound on every profile revision issued across
+all accounts and previous recoveries, including changes since the backup.
+Keep access closed if the bound is unknown. In an exclusive maintenance
+transaction with access to all rows, pass this integer as
+`issued_revision_bound` to `invalidate_restored_profiles`. The service rejects
+values below zero, below a restored profile or receipt revision, or at or above
+`2^53 - 4`. It cannot verify the history missing from the backup.
+It sets each restored profile revision to the bound plus one, clears login
+attempts, sessions, previews and grants, and pauses active goals.
+Verify the committed result. Separately reconcile profiles missing from the
+backup, later withdrawals, blocks and deletions from independent records
+before reopening account access.
+If reconciliation is unavailable, keep access closed. Require fresh login and
+explicit permission before personalizing. No FitChef consumer is enabled here.
 
 ## Canonical Runtime Now
 
@@ -42,7 +138,7 @@ These routes are the current canonical operator surface.
 | FitChef support handoff | `/api/v1/pro/fitchef/recommend` | POST | PRO | Landed via PR #2320 / `f95a329d899d5ac4fa73f198e90cfed44d0fc45c` as a feature-gated deterministic descriptor-only route with no navigation, execution, or plan-mutation authority; utility remains unmeasured |
 | FitChef support outcome | `/api/v1/pro/fitchef/recommend/outcome` | POST | PRO | Default-off, rate-limited, credential-subject-scoped intake for `acknowledged`/`dismissed` client assertions; it proves no click, prior handoff, consent, navigation, plan execution, effectiveness, or causality |
 | FitChef structured insight | `/api/v1/vip/fitchef/insight` | POST | VIP | Feature-gated VIP structured Identity Loop Mapper route landed via PR #1870; additive to the live mascot canon |
-| Apple receipt verification | `/api/v1/billing/apple/verify-receipt` | POST | Billing transport seam | Implemented verify-only iOS receipt baseline; server-side only, production-first with single `21007` sandbox fallback, no activation side effects (evidence: `docs/contracts/PAYMENTS_RU_BY_IOS_BASELINE.md:27`, `app/routers/billing.py:215`, `app/services/payments_activation.py:424`, `legacy_app.py:709`, `docs/roadmap/BACKLOG_LEDGER.md:61`) |
+| Apple receipt verification | `/api/v1/billing/apple/verify-receipt` | POST | Billing transport seam | Implemented verify-only iOS receipt baseline; server-side only, production-first with single `21007` sandbox fallback, no activation side effects (evidence: `docs/contracts/PAYMENTS_RU_BY_IOS_BASELINE.md:27`, `app/routers/billing.py:346`, `app/services/payments_activation.py:424`, `app/routers/billing.py:106`, `docs/roadmap/BACKLOG_LEDGER.md:61`) |
 | RU/BY payment intent | `/api/v1/pro/payments/ru-by/manual-intent` | POST | PRO | Implemented manual payment intent route |
 | RU/BY reconciliation | `/api/v1/pro/payments/ru-by/reconcile` | POST | PRO | Implemented manual reconciliation route |
 | RU/BY reconciliation status | `/api/v1/pro/payments/ru-by/reconcile/{intent_id}` | GET | PRO | Implemented reconciliation status route |
@@ -73,10 +169,6 @@ These routes remain for compatibility and migration. They must not be described 
 | Compatibility route | Method | Current tier semantics | Canonical target | Status |
 |---|---:|---|---|---|
 | `/api/v1/premium/plan/week-flexible` | POST | PRO | `/api/v1/pro/meal/weekly` | Deprecated PRO bridge |
-| `/api/v1/premium/bmr` | POST | Legacy premium compatibility | `/api/v1/pro/nutrition/bmr` | Retained during the production telemetry window |
-| `/api/v1/premium/gaps` | POST | Legacy premium compatibility | `/api/v1/pro/nutrition/gaps` | Retained during the production telemetry window |
-| `/api/v1/premium/targets` | POST | PRO | `/api/v1/pro/nutrition/targets` | Legacy shim |
-| `/api/v1/premium/plate` | POST | PRO | `/api/v1/pro/nutrition/plate` | Legacy shim; preserves plate request/response semantics |
 | `/premium_bmr` | POST | Historical public compatibility | `/api/v1/pro/nutrition/bmr` | Retained pending a separate auth and consumer-sunset decision |
 | `/premium_targets` | POST | Legacy app-client credential | `/api/v1/pro/nutrition/targets` | Retained pending a separate root-alias sunset decision |
 | `/api/v1/premium/plan/week` | POST | VIP | `/api/v1/vip/menu/weekly/plan` | Broken naming compatibility route under deprecated namespace |
@@ -86,7 +178,8 @@ These routes remain for compatibility and migration. They must not be described 
 ### Compatibility Notes
 
 - `/api/v1/premium/plan/week` is the most important namespace mismatch: it requires VIP semantics while living under `/premium/*`.
-- The repository-owned Web Nutrition Setup calls `/api/v1/pro/nutrition/bmr`; all four versioned nutrition aliases remain callable while their 30-day production traffic window is incomplete.
+- [LEGACY-FINAL-2B](../roadmap/BACKLOG_LEDGER.md#ledger-p2-premium-nutrition-alias-retirement) removes POST `/api/v1/premium/bmr`, `/api/v1/premium/targets`, `/api/v1/premium/plate` and `/api/v1/premium/gaps`. Each returns the ordinary FastAPI 404 without redirect or service dispatch. The corresponding PRO routes above keep their authorization and public OpenAPI contracts.
+- Web Nutrition Setup calls the canonical PRO BMR, targets and plate routes with a server session.
 - `/api/v1/premium/tdee` is not a registered runtime route. TDEE remains part of `BMRResponse` from `/api/v1/pro/nutrition/bmr`; requests to the stale standalone path receive the ordinary FastAPI 404.
 - `/premium_bmr` and `/premium_targets` are separate root-namespace compatibility decisions and are not authorized for removal by the versioned-alias telemetry window.
 - The hidden day/week CSV test/demo aliases under `/api/v1/premium/exports/*`

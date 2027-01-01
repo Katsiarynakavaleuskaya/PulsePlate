@@ -10,14 +10,14 @@ enum AppStorageKeys {
 // RU: Единый источник query-параметров профиля для PRO endpoints (Plate).
 // EN: Single source of truth for profile query params used by PRO endpoints (Plate).
 
-public enum ProProfileSex: String, CaseIterable, Identifiable, Sendable {
+public enum ProProfileSex: String, CaseIterable, Identifiable, Sendable, Codable {
     case female
     case male
 
     public var id: String { rawValue }
 }
 
-public enum ProProfileActivity: String, CaseIterable, Identifiable, Sendable {
+public enum ProProfileActivity: String, CaseIterable, Identifiable, Sendable, Codable {
     case sedentary
     case light
     case moderate
@@ -27,7 +27,7 @@ public enum ProProfileActivity: String, CaseIterable, Identifiable, Sendable {
     public var id: String { rawValue }
 }
 
-public enum ProProfileGoal: String, CaseIterable, Identifiable, Sendable {
+public enum ProProfileGoal: String, CaseIterable, Identifiable, Sendable, Codable {
     case loss
     case maintain
     case gain
@@ -38,8 +38,8 @@ public enum ProProfileGoal: String, CaseIterable, Identifiable, Sendable {
 public struct ProNutritionProfile: Sendable, Equatable {
     public let sex: ProProfileSex
     public let age: Int
-    public let heightCm: Int
-    public let weightKg: Int
+    public let heightCm: Double
+    public let weightKg: Double
     public let activity: ProProfileActivity
     public let goal: ProProfileGoal
 }
@@ -99,8 +99,8 @@ public struct DefaultProfileProvider: ProfileProviding, Sendable {
         return ProNutritionProfile(
             sex: sex,
             age: age,
-            heightCm: height,
-            weightKg: weight,
+            heightCm: Double(height),
+            weightKg: Double(weight),
             activity: activity,
             goal: goal
         )

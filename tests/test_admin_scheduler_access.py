@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import ast
 import asyncio
+from functools import partial
 import importlib
 import os
 from pathlib import Path
@@ -310,17 +311,15 @@ def test_scheduler_access_delegates_to_core_at_call_time(
     assert asyncio.run(scheduler_access.get_update_scheduler()) is sentinel
 
 
-@pytest.mark.parametrize("first_module", ["app", "legacy_app"])
+@pytest.mark.parametrize("first_module", ["app", "app.services.scheduler_access"])
 def test_scheduler_access_identity_is_import_order_independent(first_module: str) -> None:
     source = textwrap.dedent(f"""
         import importlib
 
         importlib.import_module({first_module!r})
         import app
-        import legacy_app
         from app.services import scheduler_access
 
-        assert "get_update_scheduler" not in vars(legacy_app)
         assert app.get_update_scheduler is scheduler_access.get_update_scheduler
         """)
 
@@ -347,10 +346,8 @@ def test_optional_scheduler_is_not_an_import_time_dependency() -> None:
         getter = app.get_update_scheduler
         assert "core.food_apis.scheduler" not in sys.modules
 
-        import legacy_app
         from app.services import scheduler_access
 
-        assert "get_update_scheduler" not in vars(legacy_app)
         assert getter is scheduler_access.get_update_scheduler
         assert "core.food_apis.scheduler" not in sys.modules
 
@@ -411,16 +408,15 @@ def test_scheduler_access_sources_keep_ownership_narrow() -> None:
         assert forbidden_name not in admin_source
 
 
-def test_legacy_scheduler_access_has_no_mutable_override_state() -> None:
-    legacy_app = importlib.import_module("legacy_app")
+def test_scheduler_access_has_no_mutable_override_state() -> None:
+    from app.services import scheduler_access
 
-    assert "get_update_scheduler" not in vars(legacy_app)
     for forbidden_name in (
         "_scheduler_getter",
         "_test_scheduler_override",
         "_DEFAULT_GET_UPDATE_SCHEDULER",
     ):
-        assert not hasattr(legacy_app, forbidden_name)
+        assert not hasattr(scheduler_access, forbidden_name)
 
 
 @pytest.mark.parametrize(
@@ -1084,12 +1080,17 @@ def test_version_refresh_parse_failure_blocks_leased_mutation(
     from core.food_apis import scheduler as scheduler_module
     from core.food_apis.update_manager import DatabaseUpdateManager
 
-    manager = DatabaseUpdateManager(cache_dir=tmp_path)
+    with monkeypatch.context() as context:
+        context.setattr(
+            scheduler_module,
+            "DatabaseUpdateManager",
+            partial(DatabaseUpdateManager, cache_dir=tmp_path),
+        )
+        scheduler = scheduler_module.DatabaseUpdateScheduler(install_signal_handlers=False)
+    manager = scheduler.update_manager
     manager.versions_file.write_text("{invalid-json", encoding="utf-8")
     update_database = AsyncMock()
     monkeypatch.setattr(manager, "update_database", update_database)
-    scheduler = object.__new__(scheduler_module.DatabaseUpdateScheduler)
-    scheduler.update_manager = manager
 
     async def run_lease(operation: Any) -> Any:
         return await operation()
@@ -1236,16 +1237,16 @@ def test_lease_refresh_preserves_sequential_manager_version_metadata(
         UpdateResult,
     )
 
-    first_manager = DatabaseUpdateManager(cache_dir=tmp_path)
-    second_manager = DatabaseUpdateManager(cache_dir=tmp_path)
-    first_scheduler = object.__new__(
-        scheduler_module.DatabaseUpdateScheduler,
-    )
-    second_scheduler = object.__new__(
-        scheduler_module.DatabaseUpdateScheduler,
-    )
-    first_scheduler.update_manager = first_manager
-    second_scheduler.update_manager = second_manager
+    with monkeypatch.context() as context:
+        context.setattr(
+            scheduler_module,
+            "DatabaseUpdateManager",
+            partial(DatabaseUpdateManager, cache_dir=tmp_path),
+        )
+        first_scheduler = scheduler_module.DatabaseUpdateScheduler(install_signal_handlers=False)
+        second_scheduler = scheduler_module.DatabaseUpdateScheduler(install_signal_handlers=False)
+    first_manager = first_scheduler.update_manager
+    second_manager = second_scheduler.update_manager
 
     def version_for(source: str, version: str) -> DatabaseVersion:
         return DatabaseVersion(

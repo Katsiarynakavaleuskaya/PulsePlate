@@ -13,7 +13,7 @@ import sys
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 ARTIFACT_BOUNDARY_DOC = "docs/architecture/ARTIFACT_VALIDATION_BOUNDARY.md"
-RUNTIME_SCAN_TARGETS: tuple[str, ...] = ("legacy_app.py", "app", "core", "providers")
+RUNTIME_SCAN_TARGETS: tuple[str, ...] = ("app", "core", "providers")
 FORBIDDEN_ARTIFACT_PREFIXES: tuple[tuple[str, str], ...] = (
     ("artifacts", "agent_runs"),
     ("artifacts", "orchestration"),

@@ -115,6 +115,10 @@ BACKEND_SHARED_EXACT: tuple[str, ...] = (
     "scripts/ci_pip_audit.sh",
     "scripts/ops/ops_context_report.py",
     "scripts/ops/staging_runtime_diagnostics.py",
+    "scripts/ops/run_manual_staging.sh",
+    "scripts/ops/staging_monitor.py",
+    "deploy/systemd/pulseplate-ops03@.service.example",
+    "deploy/systemd/pulseplate-ops03@.timer.example",
     "scripts/ops/resource_cost_report.py",
     "scripts/ops/resource_evidence_report.py",
     "requirements.txt",
@@ -252,6 +256,7 @@ RISK_GROUP_PATTERNS: dict[str, tuple[str, ...]] = {
         "frontend/src/api/*",
         "legacy_app.py",
         "scripts/generate_openapi.py",
+        "tests/test_account_auth.py",
         "tests/test_openapi_*.py",
     ),
     "food_catalog": (

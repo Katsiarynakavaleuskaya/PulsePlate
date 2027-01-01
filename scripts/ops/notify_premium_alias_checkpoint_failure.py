@@ -8,7 +8,7 @@ import asyncio
 import os
 import shutil
 import signal
-import subprocess  # nosec B404: # stdlib subprocess required for the isolated notifier manifest reader (remove-by: 2026-12-21, ref: PR-2494)
+import subprocess  # nosec B404: # stdlib subprocess required for the isolated notifier manifest reader (remove-by: 2027-01-21, ref: PR-2507)
 import sys
 import time
 from datetime import datetime, timedelta, timezone
@@ -140,7 +140,7 @@ def _compose_environment(compose_file: Path) -> dict[str, str]:
             stderr=subprocess.DEVNULL,
             timeout=COMMAND_TIMEOUT_SECONDS,
             env={"PATH": os.defpath, "LANG": "C.UTF-8"},
-        )  # nosec B603: # fixed isolated reader argv, closed input, canonical ref and 10s bound before send (remove-by: 2026-12-21, ref: PR-2494)
+        )  # nosec B603: # fixed isolated reader argv, closed input, canonical ref and 10s bound before send (remove-by: 2027-01-21, ref: PR-2507)
         raw = result.stdout
         if (
             not 1 < len(raw) <= 512
