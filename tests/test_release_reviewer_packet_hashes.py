@@ -179,7 +179,105 @@ def apple_checkout(tmp_path: Path) -> Path:
                 elif field == "name":
                     value = "PulsePlate"
                 (directory / f"{field}.txt").write_text(value, encoding="utf-8")
+    for resource in "en en-GB ar el it ca zh-Hant nl pl pt-BR pt-PT ru es".split():
+        directory = tmp_path / "ios/PulsePlate" / f"{resource}.lproj"
+        directory.mkdir(parents=True)
+        (directory / "Localizable.strings").write_text(
+            '/* FitChef */\n// FitChef\n"fitchef.accessibility_hint" = "Ask the assistant";',
+            encoding="utf-8",
+        )
+        (directory / "InfoPlist.strings").write_text(
+            '"NSHealthShareUsageDescription" = "Read";', encoding="utf-8"
+        )
+    for locale in ("en-US", "ru-RU", "es-ES"):
+        pack = tmp_path / "appstore/fitchef" / locale / "metadata/app_store_metadata.json"
+        pack.parent.mkdir(parents=True)
+        pack.write_text(
+            '{"brand_mascot":"FitChef","subtitle":"PulsePlate Assistant",'
+            '"description_paragraphs":["Ask the assistant"]}',
+            encoding="utf-8",
+        )
+    report = reviewer_packet_hashes.build_apple_locale_coverage(tmp_path)
+    assert report["errors"] == []
+    assert report["missing_resources"] == []
+    for platform in ("ios", "macos"):
+        assert len(report["metadata"][platform]["source_artifacts"]) == 108
     return tmp_path
+
+
+STRINGS = "ios/PulsePlate/en.lproj/Localizable.strings"
+PLIST = "ios/PulsePlate/en.lproj/InfoPlist.strings"
+COMPANION = "appstore/fitchef/en-US/metadata/app_store_metadata.json"
+
+
+@pytest.mark.parametrize(
+    ("relative", "before", "after", "diagnostic"),
+    [
+        pytest.param(
+            STRINGS,
+            b"Ask the assistant",
+            b"Open FitChef now",
+            "fitchef.accessibility_hint: stale assistant name",
+            id="accessibility",
+        ),
+        pytest.param(
+            COMPANION,
+            b"Ask the assistant",
+            b"Try FITCHEF today",
+            "description_paragraphs: stale assistant name",
+            id="companion-description",
+        ),
+        pytest.param(
+            STRINGS,
+            b"Ask the assistant",
+            b"\xff",
+            "invalid strings file",
+            id="invalid-utf8",
+        ),
+        pytest.param(
+            COMPANION,
+            b'"PulsePlate Assistant"',
+            b"5",
+            "invalid companion metadata",
+            id="non-string-subtitle",
+        ),
+        pytest.param(
+            COMPANION,
+            None,
+            b"[]",
+            "invalid companion metadata",
+            id="non-object-metadata",
+        ),
+        pytest.param(
+            PLIST,
+            b'Read";',
+            b'Read";\n"NSHealthUpdateUsageDescription" = "Write";',
+            "forbidden HealthKit write permission",
+            id="write-permission",
+        ),
+    ],
+)
+def test_apple_display_policy_checks_copy_not_technical_identifiers(
+    apple_checkout: Path, relative: str, before: bytes | None, after: bytes, diagnostic: str
+) -> None:
+    target = apple_checkout / relative
+    original = target.read_bytes()
+    if before is not None:
+        assert original.count(before) == 1
+    target.write_bytes(after if before is None else original.replace(before, after))
+    report = reviewer_packet_hashes.build_apple_locale_coverage(apple_checkout)
+    assert report["errors"] == [f"{relative}: {diagnostic}"]
+    assert report["missing_resources"] == []
+    assert "Open FitChef now" not in json.dumps(report)
+    assert "Try FITCHEF today" not in json.dumps(report)
+
+
+def test_missing_resource_is_separate_from_package_errors(apple_checkout: Path) -> None:
+    relative = "ios/PulsePlate/ca.lproj/Localizable.strings"
+    (apple_checkout / relative).unlink()
+    report = reviewer_packet_hashes.build_apple_locale_coverage(apple_checkout)
+    assert report["errors"] == []
+    assert report["missing_resources"] == [relative]
 
 
 def test_apple_coverage_tracks_only_target_paths_and_hashes(
@@ -252,26 +350,24 @@ def test_apple_inventory_detects_substitution_and_unknown_files(apple_checkout: 
     ],
 )
 def test_apple_registry_cannot_authorize_drift(
-    tmp_path: Path, original: str, replacement: str
+    apple_checkout: Path, original: str, replacement: str
 ) -> None:
-    candidate = tmp_path / REGISTRY
-    candidate.parent.mkdir(parents=True)
-    source = (REPO_ROOT / REGISTRY).read_text(encoding="utf-8")
+    candidate = apple_checkout / REGISTRY
+    source = candidate.read_text(encoding="utf-8")
     assert original in source
     candidate.write_text(source.replace(original, replacement), encoding="utf-8")
-    report = reviewer_packet_hashes.build_apple_locale_coverage(tmp_path)
+    report = reviewer_packet_hashes.build_apple_locale_coverage(apple_checkout)
     assert "invalid locale registry" in report["errors"][0]
 
 
-def test_registry_reports_all_expected_fields_without_echoing_inputs(tmp_path: Path) -> None:
-    candidate = tmp_path / REGISTRY
-    candidate.parent.mkdir(parents=True)
-    record = json.loads((REPO_ROOT / REGISTRY).read_text(encoding="utf-8"))
+def test_registry_reports_all_expected_fields_without_echoing_inputs(apple_checkout: Path) -> None:
+    candidate = apple_checkout / REGISTRY
+    record = json.loads(candidate.read_text(encoding="utf-8"))
     record["primary"] = "private-value"
     record["locales"]["private-key"] = record["locales"].pop("ca")
     record["locales"]["ru"]["fastlane"] = "private-path"
     candidate.write_text(json.dumps(record), encoding="utf-8")
-    report = reviewer_packet_hashes.build_apple_locale_coverage(tmp_path)
+    report = reviewer_packet_hashes.build_apple_locale_coverage(apple_checkout)
     assert set(report) == {"errors"}
     assert {error.rsplit(": ", 1)[1] for error in report["errors"]} == {
         "primary",
