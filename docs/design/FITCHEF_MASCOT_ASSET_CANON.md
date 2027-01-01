@@ -1,6 +1,6 @@
 # FitChef Mascot Asset Canon
 
-Status: `Seed Pack v1 + Public Demo Pack v1 + Web Hero Scenario v1`
+Status: `Seed Pack v1 + Public Demo Pack v1 + Web Hero Scenario v1 + Apple B01`
 Owner: `@katsiaryna_kavaleuskaya`
 Scope: `Repo brand asset canon for FitChef mascot/logo references`
 
@@ -42,6 +42,8 @@ Current source-of-truth pack:
   onboarding, and campaign layouts.
 
 ### iOS
+
+The [B01 Apple inventory](#brand-b01-apple-artwork) identifies the current Apple exports.
 
 - Default mascot alias: `ios/PulsePlate/Assets.xcassets/FitChef.imageset`
 - Named variants:
@@ -307,6 +309,85 @@ internal English `Segment` vocabulary after the visible copy is corrected.
 These deterministic files are still candidates until exact-head Release bundle
 lookup and native simulator review prove the Home, BMI, Today, Progress, and
 Profile compositions. This record is neither Human V1 `GO` nor `SUBMIT_READY`.
+
+## BRAND-B01 Apple artwork
+
+The owner approved B01 artwork on 2026-12-29. The public name is
+**PulsePlate Assistant**. Localized role labels retain the existing technical
+keys. This Apple version supersedes the seven V5 illustration rows and their
+lower densities, plus the neutral Apple portrait and the previous system icon.
+The three V5 JPEGs, Web assets and reserved Wink, Sleepy and Surprised variants
+remain unchanged. The earlier V5 tables preserve their original hashes.
+Artwork approval alone grants no release or App Store submission authority.
+
+The approved package `B01.zip`
+has SHA-256 `517f9f1347755c18f3826dc780e836364cdb938132077c6b1d6d49a5c495b7a3`.
+Its `Approved/decisions.json` has SHA-256
+`53d62649c73d5ea85e79dd81b8136a70ee2abba7e56e62d0f5b7587feaea1866`.
+Master paths for the eight illustrations follow the T01 inventory of A02
+artwork. Copy the approved Apple PNG exports byte for byte. Keep the 18 iOS
+icon slots and 15 named files, including equal bytes at shared pixel sizes.
+The P01 reference below is the approved opaque 1024 px export.
+
+The transparent P01-B compact export uses the product key `PulsePlateMark`
+in the first Welcome step and the existing Today center disk. The 44 pt mark
+is decorative in both placements. The larger study and the recipe portrait
+remain outside this inventory pending a confirmed placement. The recipe
+43.2 control has no confirmed route in this revision.
+
+Each row records the master or reference, its SHA-256, the product path and
+its SHA-256, then the pixel format, file length, ICC length and usage.
+The ICC SHA-256 for 3144 bytes is
+`2b3aa1645779a9e634744faf9b01e9102b0c9b88fd6deced7934df86b949af7e`.
+For 588 bytes it is
+`86453c6e1ee138f0be42c75ab37a6d73422df68e4767da1b1d3ae6c05aa20e39`.
+Only the compact mark has no embedded profile. All images retain the
+512,000-byte ceiling.
+
+| Reference | Reference SHA-256 | Apple output | Output SHA-256 | Encoding | Placement |
+| --- | --- | --- | --- | --- | --- |
+| `P01 / AppIcon-1024.png` | `3f1e0474b073b3bd3bf059289ecb25e5dc8dffa9b0aba7089dd2105972024456` | `ios/PulsePlate/Assets.xcassets/AppIcon.appiconset/AppIcon-1024.png` | `3f1e0474b073b3bd3bf059289ecb25e5dc8dffa9b0aba7089dd2105972024456` | `1024x1024 RGB`, `101409 B`, `ICC 3144 B` | System icon |
+| `P01 / AppIcon-1024.png` | `3f1e0474b073b3bd3bf059289ecb25e5dc8dffa9b0aba7089dd2105972024456` | `ios/PulsePlate/Assets.xcassets/AppIcon.appiconset/AppIcon-20@1x.png` | `ee186d511d656d4f2b09344270ebc034c245d946f6e2651a191ca23fdb969323` | `20x20 RGB`, `3615 B`, `ICC 3144 B` | System icon |
+| `P01 / AppIcon-1024.png` | `3f1e0474b073b3bd3bf059289ecb25e5dc8dffa9b0aba7089dd2105972024456` | `ios/PulsePlate/Assets.xcassets/AppIcon.appiconset/AppIcon-20@2x.png` | `bc5621aae0b0a0889f6120c9f919e504959767838e20af2f3507fe9c6b631ca7` | `40x40 RGB`, `5282 B`, `ICC 3144 B` | System icon |
+| `P01 / AppIcon-1024.png` | `3f1e0474b073b3bd3bf059289ecb25e5dc8dffa9b0aba7089dd2105972024456` | `ios/PulsePlate/Assets.xcassets/AppIcon.appiconset/AppIcon-20@3x.png` | `8ad327366d28d1fe8246cebe5b383e03334f782fb8dc7862f84434f2d3194e8f` | `60x60 RGB`, `7323 B`, `ICC 3144 B` | System icon |
+| `P01 / AppIcon-1024.png` | `3f1e0474b073b3bd3bf059289ecb25e5dc8dffa9b0aba7089dd2105972024456` | `ios/PulsePlate/Assets.xcassets/AppIcon.appiconset/AppIcon-29@1x.png` | `23c951a882ce6ddc4a65c8622389284f8c39aa36be7291563800479d89f13917` | `29x29 RGB`, `4338 B`, `ICC 3144 B` | System icon |
+| `P01 / AppIcon-1024.png` | `3f1e0474b073b3bd3bf059289ecb25e5dc8dffa9b0aba7089dd2105972024456` | `ios/PulsePlate/Assets.xcassets/AppIcon.appiconset/AppIcon-29@2x.png` | `636157b1fff7eb1ee1d67f8a64885de7a4c449f71ef738f1c25cec99a5bd20e8` | `58x58 RGB`, `7131 B`, `ICC 3144 B` | System icon |
+| `P01 / AppIcon-1024.png` | `3f1e0474b073b3bd3bf059289ecb25e5dc8dffa9b0aba7089dd2105972024456` | `ios/PulsePlate/Assets.xcassets/AppIcon.appiconset/AppIcon-29@3x.png` | `0dac2498584a70fc6195082e5bcf0476dbf13ffb1658cbe059d5039417a1e7dc` | `87x87 RGB`, `10347 B`, `ICC 3144 B` | System icon |
+| `P01 / AppIcon-1024.png` | `3f1e0474b073b3bd3bf059289ecb25e5dc8dffa9b0aba7089dd2105972024456` | `ios/PulsePlate/Assets.xcassets/AppIcon.appiconset/AppIcon-40@1x.png` | `bc5621aae0b0a0889f6120c9f919e504959767838e20af2f3507fe9c6b631ca7` | `40x40 RGB`, `5282 B`, `ICC 3144 B` | System icon |
+| `P01 / AppIcon-1024.png` | `3f1e0474b073b3bd3bf059289ecb25e5dc8dffa9b0aba7089dd2105972024456` | `ios/PulsePlate/Assets.xcassets/AppIcon.appiconset/AppIcon-40@2x.png` | `1ef0e7e3d1be460c6eaeeb25d6c68f736e8097c5007a8825e04c5b7a2695562e` | `80x80 RGB`, `9519 B`, `ICC 3144 B` | System icon |
+| `P01 / AppIcon-1024.png` | `3f1e0474b073b3bd3bf059289ecb25e5dc8dffa9b0aba7089dd2105972024456` | `ios/PulsePlate/Assets.xcassets/AppIcon.appiconset/AppIcon-40@3x.png` | `323fd309e4285e1cc816af240c5ddc6110d0f5437b8f2eed8c42d6fde1c4db1e` | `120x120 RGB`, `13863 B`, `ICC 3144 B` | System icon |
+| `P01 / AppIcon-1024.png` | `3f1e0474b073b3bd3bf059289ecb25e5dc8dffa9b0aba7089dd2105972024456` | `ios/PulsePlate/Assets.xcassets/AppIcon.appiconset/AppIcon-60@2x.png` | `323fd309e4285e1cc816af240c5ddc6110d0f5437b8f2eed8c42d6fde1c4db1e` | `120x120 RGB`, `13863 B`, `ICC 3144 B` | System icon |
+| `P01 / AppIcon-1024.png` | `3f1e0474b073b3bd3bf059289ecb25e5dc8dffa9b0aba7089dd2105972024456` | `ios/PulsePlate/Assets.xcassets/AppIcon.appiconset/AppIcon-60@3x.png` | `2369031f059bc51ac7f8f82c2f0982dec696b579015129cac9fb00c87a696b01` | `180x180 RGB`, `20615 B`, `ICC 3144 B` | System icon |
+| `P01 / AppIcon-1024.png` | `3f1e0474b073b3bd3bf059289ecb25e5dc8dffa9b0aba7089dd2105972024456` | `ios/PulsePlate/Assets.xcassets/AppIcon.appiconset/AppIcon-76@1x.png` | `8c70e5619a15f4526c9e5d69128aa5756b45bc86005627fa540cd206cde58921` | `76x76 RGB`, `9065 B`, `ICC 3144 B` | System icon |
+| `P01 / AppIcon-1024.png` | `3f1e0474b073b3bd3bf059289ecb25e5dc8dffa9b0aba7089dd2105972024456` | `ios/PulsePlate/Assets.xcassets/AppIcon.appiconset/AppIcon-76@2x.png` | `41aa08e99fd1a0e3374320126fb3f76ee0eaad188e96bf99b4bbf4fb5c4d0c09` | `152x152 RGB`, `17397 B`, `ICC 3144 B` | System icon |
+| `P01 / AppIcon-1024.png` | `3f1e0474b073b3bd3bf059289ecb25e5dc8dffa9b0aba7089dd2105972024456` | `ios/PulsePlate/Assets.xcassets/AppIcon.appiconset/AppIcon-83.5@2x.png` | `d51a494d69900634a774802fadb95e62b7e7af98a73bcc380ceff178f2bd69a3` | `167x167 RGB`, `19010 B`, `ICC 3144 B` | System icon |
+| `04-Masters/FitChef/v05/pulseplate_chef_mascot_v05.svg` | `b22e1fef90e5de6d3150ef64615e26898f92d477ff5163434cf9d831fac6e2cd` | `ios/PulsePlate/Assets.xcassets/FitChef.imageset/fitchef-neutral@1x.png` | `eb26751d0581ef05eaa17e2b5e5e2cac67aa3d3c2b945bedfb662588534483e2` | `240x240 RGBA`, `56392 B`, `ICC 3144 B` | Neutral assistant v05 |
+| `04-Masters/FitChef/v05/pulseplate_chef_mascot_v05.svg` | `b22e1fef90e5de6d3150ef64615e26898f92d477ff5163434cf9d831fac6e2cd` | `ios/PulsePlate/Assets.xcassets/FitChef.imageset/fitchef-neutral@2x.png` | `c763509d1db2cb5878e70f9e7e379f5bad675a6d1777e1a8770201c9f8e35ce7` | `480x480 RGBA`, `166711 B`, `ICC 3144 B` | Neutral assistant v05 |
+| `04-Masters/FitChef/v05/pulseplate_chef_mascot_v05.svg` | `b22e1fef90e5de6d3150ef64615e26898f92d477ff5163434cf9d831fac6e2cd` | `ios/PulsePlate/Assets.xcassets/FitChef.imageset/fitchef-neutral@3x.png` | `8291caea95ee53ca4218f89b94b5f8086a0612f6905d3de9959571738be391fb` | `720x720 RGBA`, `324164 B`, `ICC 3144 B` | Neutral assistant v05 |
+| `04-Masters/FitChefOnboardingWelcome/S03/FitChefOnboardingWelcome.svg` | `9efcaccfbe3c73441caf9f6c25cbca1913e44bed5b264b5f458a3dcff186bdf6` | `ios/PulsePlate/Assets.xcassets/FitChefOnboardingWelcome.imageset/fitchef-onboarding-welcome@1x.png` | `380090b8bb0c4c8b9cb1f5357dbe5efaf6f80fa567f56c164dc26b6a5038010c` | `152x228 RGBA`, `30979 B`, `ICC 3144 B` | Home free compact S03 |
+| `04-Masters/FitChefOnboardingWelcome/S03/FitChefOnboardingWelcome.svg` | `9efcaccfbe3c73441caf9f6c25cbca1913e44bed5b264b5f458a3dcff186bdf6` | `ios/PulsePlate/Assets.xcassets/FitChefOnboardingWelcome.imageset/fitchef-onboarding-welcome@2x.png` | `8174a4705cbba95042b9f385c8b0d0b13130419900544e3283ecfd3a730bed48` | `304x456 RGBA`, `90588 B`, `ICC 3144 B` | Home free compact S03 |
+| `04-Masters/FitChefOnboardingWelcome/S03/FitChefOnboardingWelcome.svg` | `9efcaccfbe3c73441caf9f6c25cbca1913e44bed5b264b5f458a3dcff186bdf6` | `ios/PulsePlate/Assets.xcassets/FitChefOnboardingWelcome.imageset/fitchef-onboarding-welcome@3x.png` | `451d1201f43537271b62742f21b5e499adea5fb60386f692f00391984f58c127` | `456x684 RGBA`, `170444 B`, `ICC 3144 B` | Home free compact S03 |
+| `04-Masters/FitChefPortraitHappy/S01/FitChefPortraitHappy.svg` | `8b28d992ef728ff642c1a15cfd89ad563e07bb11f5993f7da220cc990ae66028` | `ios/PulsePlate/Assets.xcassets/FitChefPortraitHappy.imageset/FitChefPortraitHappy@1x.png` | `d7304ab2354d630e3a769a72ad713d25138ae31678a55b9dd1b1dc80fb69fbb1` | `225x225 RGBA`, `51227 B`, `ICC 3144 B` | Home free regular S01 |
+| `04-Masters/FitChefPortraitHappy/S01/FitChefPortraitHappy.svg` | `8b28d992ef728ff642c1a15cfd89ad563e07bb11f5993f7da220cc990ae66028` | `ios/PulsePlate/Assets.xcassets/FitChefPortraitHappy.imageset/FitChefPortraitHappy@2x.png` | `461ffe7d2bf92e0416529603a6f396201cf96536106df7c71d1a22b975e8b667` | `450x450 RGBA`, `150961 B`, `ICC 3144 B` | Home free regular S01 |
+| `04-Masters/FitChefPortraitHappy/S01/FitChefPortraitHappy.svg` | `8b28d992ef728ff642c1a15cfd89ad563e07bb11f5993f7da220cc990ae66028` | `ios/PulsePlate/Assets.xcassets/FitChefPortraitHappy.imageset/FitChefPortraitHappy@3x.png` | `d2adccfbfea0a886b261f75a9f943bb3f903f74d71033cc7bbfa85f5e9867ef8` | `675x675 RGBA`, `284141 B`, `ICC 3144 B` | Home free regular S01 |
+| `04-Masters/FitChefPortraitEncouraging/S01/FitChefPortraitEncouraging.svg` | `49ad3a02943907db4bb10fca071ecca4aa402dc34ef002b30d06a63925615328` | `ios/PulsePlate/Assets.xcassets/FitChefPortraitEncouraging.imageset/FitChefPortraitEncouraging@1x.png` | `fcac39b0e2a7ad55cb4223e603396af7b062b5f1741a3f12215d2e1ec0f5b343` | `226x339 RGBA`, `58623 B`, `ICC 3144 B` | Home paid ready S01 |
+| `04-Masters/FitChefPortraitEncouraging/S01/FitChefPortraitEncouraging.svg` | `49ad3a02943907db4bb10fca071ecca4aa402dc34ef002b30d06a63925615328` | `ios/PulsePlate/Assets.xcassets/FitChefPortraitEncouraging.imageset/FitChefPortraitEncouraging@2x.png` | `94e83c2af894e69b49251ba45cb90716a34d41307035cf87f4b1e412120c214c` | `452x678 RGBA`, `172046 B`, `ICC 3144 B` | Home paid ready S01 |
+| `04-Masters/FitChefPortraitEncouraging/S01/FitChefPortraitEncouraging.svg` | `49ad3a02943907db4bb10fca071ecca4aa402dc34ef002b30d06a63925615328` | `ios/PulsePlate/Assets.xcassets/FitChefPortraitEncouraging.imageset/FitChefPortraitEncouraging@3x.png` | `833ca0f96e747fcdb3b0044d3fe5f66c4c4eabd5b7eb822a468ce52bc3addf0b` | `678x1017 RGBA`, `324454 B`, `ICC 3144 B` | Home paid ready S01 |
+| `04-Masters/FitChefThinking/S02/FitChefThinking.svg` | `7fa51d1c19eeb34d093e721e628906d12134535498634bffbd27629b3d1ac25b` | `ios/PulsePlate/Assets.xcassets/FitChefThinking.imageset/fitchef-thinking@1x.png` | `c7c35fd86cbc64e4641ddca1b282763d87facfad68d847078a4ee5f40d215d3e` | `128x192 RGBA`, `20015 B`, `ICC 588 B` | BMI S02 |
+| `04-Masters/FitChefThinking/S02/FitChefThinking.svg` | `7fa51d1c19eeb34d093e721e628906d12134535498634bffbd27629b3d1ac25b` | `ios/PulsePlate/Assets.xcassets/FitChefThinking.imageset/fitchef-thinking@2x.png` | `96c8ae8817ed69e424e2ee0b458aa8db0d707ab1c217dbd84e99bb69497c46bc` | `256x384 RGBA`, `62382 B`, `ICC 588 B` | BMI S02 |
+| `04-Masters/FitChefThinking/S02/FitChefThinking.svg` | `7fa51d1c19eeb34d093e721e628906d12134535498634bffbd27629b3d1ac25b` | `ios/PulsePlate/Assets.xcassets/FitChefThinking.imageset/fitchef-thinking@3x.png` | `95e5ed5328afd746a8b5fb5af98789acec55842329dff6a91e4c0a7dcf822dee` | `384x576 RGBA`, `117899 B`, `ICC 588 B` | BMI S02 |
+| `04-Masters/FitChefActionNutritionPlate/S02/FitChefActionNutritionPlate.svg` | `c38cfa0de92c421087460d64f6d9ff14702cd3d231c2f9c8cea041d89bbcbb8d` | `ios/PulsePlate/Assets.xcassets/FitChefActionNutritionPlate.imageset/FitChefActionNutritionPlate@1x.png` | `d80387759cba0e372609fbaa0fced334a3e98cf487edae7b0aed9a859170856b` | `128x192 RGBA`, `20607 B`, `ICC 588 B` | Today S02 |
+| `04-Masters/FitChefActionNutritionPlate/S02/FitChefActionNutritionPlate.svg` | `c38cfa0de92c421087460d64f6d9ff14702cd3d231c2f9c8cea041d89bbcbb8d` | `ios/PulsePlate/Assets.xcassets/FitChefActionNutritionPlate.imageset/FitChefActionNutritionPlate@2x.png` | `ee6d6156c6c9f340bb9b5ee9eaafbe3984609f6cc41f537bf39e4e10014687ac` | `256x384 RGBA`, `64843 B`, `ICC 588 B` | Today S02 |
+| `04-Masters/FitChefActionNutritionPlate/S02/FitChefActionNutritionPlate.svg` | `c38cfa0de92c421087460d64f6d9ff14702cd3d231c2f9c8cea041d89bbcbb8d` | `ios/PulsePlate/Assets.xcassets/FitChefActionNutritionPlate.imageset/FitChefActionNutritionPlate@3x.png` | `9f2388039c06c2c9a741c932de03c495ec615137682e947025be958d9b9556f3` | `384x576 RGBA`, `122254 B`, `ICC 588 B` | Today S02 |
+| `04-Masters/FitChefActionProgressTracking/S03/FitChefActionProgressTracking.svg` | `8df6b49b1d5741896c7d91cdb104ba4e087be60e6c1ac3163f95f31b5bbc79dd` | `ios/PulsePlate/Assets.xcassets/FitChefActionProgressTracking.imageset/FitChefActionProgressTracking@1x.png` | `54e2d07b0cc92aafd35fba8f6b02ebfc9c8ba55d1f94d79c42b71a90d28a005d` | `128x192 RGBA`, `16817 B`, `ICC 588 B` | Progress S03 |
+| `04-Masters/FitChefActionProgressTracking/S03/FitChefActionProgressTracking.svg` | `8df6b49b1d5741896c7d91cdb104ba4e087be60e6c1ac3163f95f31b5bbc79dd` | `ios/PulsePlate/Assets.xcassets/FitChefActionProgressTracking.imageset/FitChefActionProgressTracking@2x.png` | `f52725233c547b1564ddbd81da5e5e593d4024cc9a39fba8f20457caf669fb00` | `256x384 RGBA`, `52417 B`, `ICC 588 B` | Progress S03 |
+| `04-Masters/FitChefActionProgressTracking/S03/FitChefActionProgressTracking.svg` | `8df6b49b1d5741896c7d91cdb104ba4e087be60e6c1ac3163f95f31b5bbc79dd` | `ios/PulsePlate/Assets.xcassets/FitChefActionProgressTracking.imageset/FitChefActionProgressTracking@3x.png` | `a6acad8fa5920a515b39623b1d97652cce460a0e65ac27344fff364503e532b5` | `384x576 RGBA`, `97807 B`, `ICC 588 B` | Progress S03 |
+| `04-Masters/FitChefOnboardingProfileSetup/S03/FitChefOnboardingProfileSetup.svg` | `fa03e150f9f719ba93ec38d86e4a8c4e90970e500c31f0baae5abdf84eeb6a46` | `ios/PulsePlate/Assets.xcassets/FitChefOnboardingProfileSetup.imageset/FitChefOnboardingProfileSetup@1x.png` | `10cef871b2a2f9615e8ff769339ecf585bf01abd771b96cc90c826319a43a941` | `165x220 RGBA`, `25861 B`, `ICC 3144 B` | Profile S03 |
+| `04-Masters/FitChefOnboardingProfileSetup/S03/FitChefOnboardingProfileSetup.svg` | `fa03e150f9f719ba93ec38d86e4a8c4e90970e500c31f0baae5abdf84eeb6a46` | `ios/PulsePlate/Assets.xcassets/FitChefOnboardingProfileSetup.imageset/FitChefOnboardingProfileSetup@2x.png` | `746711d5b124f16337891dc212d03b7870daba8cd7b65a6c2f13f5c650548d97` | `330x440 RGBA`, `74240 B`, `ICC 3144 B` | Profile S03 |
+| `04-Masters/FitChefOnboardingProfileSetup/S03/FitChefOnboardingProfileSetup.svg` | `fa03e150f9f719ba93ec38d86e4a8c4e90970e500c31f0baae5abdf84eeb6a46` | `ios/PulsePlate/Assets.xcassets/FitChefOnboardingProfileSetup.imageset/FitChefOnboardingProfileSetup@3x.png` | `8dce7b1fc85e56b1900c72c27ecd1b1c3df45ae651c0b082f7e3b402116702fb` | `495x660 RGBA`, `139962 B`, `ICC 3144 B` | Profile S03 |
+| `Approved/PulsePlate-P01-B-InApp.png` | `361310a9ffa1ffec147125ff3d991d2e33700ac687ea8016d90a15180a5a8f87` | `ios/PulsePlate/Assets.xcassets/PulsePlateMark.imageset/PulsePlateMark@1x.png` | `28501ca71f160d2cc24e0ad55f6a4a8c7b01871d24d2f4f3653f2a4b716a703d` | `44x44 RGBA`, `3498 B`, `ICC 0 B` | Welcome and Today |
+| `Approved/PulsePlate-P01-B-InApp.png` | `361310a9ffa1ffec147125ff3d991d2e33700ac687ea8016d90a15180a5a8f87` | `ios/PulsePlate/Assets.xcassets/PulsePlateMark.imageset/PulsePlateMark@2x.png` | `e35fe08acb91aec2cad98b2b33dd6e2404ff7119c71596ee81edb82cbb9ec807` | `88x88 RGBA`, `8918 B`, `ICC 0 B` | Welcome and Today |
+| `Approved/PulsePlate-P01-B-InApp.png` | `361310a9ffa1ffec147125ff3d991d2e33700ac687ea8016d90a15180a5a8f87` | `ios/PulsePlate/Assets.xcassets/PulsePlateMark.imageset/PulsePlateMark@3x.png` | `b1495043a96ce8d75c932332aedaf661281449c1849ee53c636a7d11a06eab49` | `132x132 RGBA`, `14325 B`, `ICC 0 B` | Welcome and Today |
 
 ## Public Web Hero Scenario v1
 

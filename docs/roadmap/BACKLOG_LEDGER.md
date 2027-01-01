@@ -23,6 +23,36 @@ If it is not recorded here — it does not exist.
 
 ## Open Items
 
+<a id="ledger-p1-brand-b01"></a>
+- [ ] BRAND-B01 — Integrate the approved Apple icon, in-app mark and assistant artwork
+  - Owner: agent-coordinator / iOS
+  - Priority: P1
+  - Target PR: [#2542](https://github.com/Katsiarynakavaleuskaya/PulsePlate/pull/2542)
+  - Status: In review. [#2551](https://github.com/Katsiarynakavaleuskaya/PulsePlate/pull/2551) superseded the unmerged #2521. The iPhone and iPad consent tests verified the localized assistant name in English, Russian and Spanish after integration with #2520, #2522 and #2430.
+  - Reason: Technical acceptance of the transfer requires separate evidence from artwork approval. CAB-09 owns the Mac application.
+  - Evidence: [Apple B01 inventory](../design/FITCHEF_MASCOT_ASSET_CANON.md#brand-b01-apple-artwork), [iOS checks](../../ios/AGENTS.md#conventions), [consent scenarios](../../ios/PulsePlateUITests/UISmokeTests.swift). At `6f5bb2d3`, all 42 PNGs matched the approved exports. The rendering check covered eight strings including `account.coaching` and `account.notice` in 26 device and locale combinations. Each device used bundled resources for en-US, ru and es and isolated fixtures for ar-SA, ca, el, en-GB, it, nl-NL, pl, pt-BR, pt-PT and zh-Hant.
+  - Localization boundary: The [L01 inventory](../runbooks/IOS_APPSTORE_ASSETS_ROLLOUT.md#offline-apple-locale-inventory) found no remaining old assistant names in the app, down from 15 on `c9a2fa25`. It still reports nine companion metadata issues and 22 missing store packages (10 iOS, 12 macOS), with 20 absent client resource files counted separately. [Apple localization](#ledger-apple-locale-coverage) tracks these gaps. Fixture renders do not establish regional selection, translation approval or spoken VoiceOver output.
+  - DoD: Verify the 18 icon slots, 15 P01 files, eight assistant roles, both mark placements, retained photos and installed app on iPhone and iPad. Record each of the 12 Apple locales plus existing Spanish on both families, distinguishing isolated language review from app availability, VoiceOver and navigation. Preserve access, internal keys and prior consent behavior. Require current-head checks, review, owner-authorized merge and post-merge evidence before closure. Track the missing recipe action separately below.
+
+<a id="ledger-p1-brand-b01-recipe-43-2"></a>
+- [ ] Recipe 43.2 — Connect the assistant portrait to an authorized recipe action
+  - Owner: menu product owner / iOS
+  - Priority: P1
+  - Target PR: menu recipe card 43.2
+  - Status: Waiting for the user-facing recipe screen and an authorized action.
+  - Reason: B01 has no confirmed route to 43.2. The Today decoration grants no chat access.
+  - Evidence: [B01 placement boundary](../design/FITCHEF_MASCOT_ASSET_CANON.md#brand-b01-apple-artwork), [assistant foundation](../contracts/FITCHEF_INITIATIVE_FOUNDATION.md).
+  - DoD: Prove the route and entitlement checks before exposing a control. Use the separate approved companion export to the right of the wrapping title, at 97 pt compact and 125 pt wide, with one accessible portrait target and the blue three-dot indicator. Verify the portion action, question field and return to two servings with expanded ingredients and restored focus. Retain iPhone and iPad captures and FREE, PRO and VIP access evidence.
+
+<a id="ledger-p2-assistant-personal-name"></a>
+- [ ] Assistant personalization — Let the user choose, change or remove a personal name
+  - Owner: product owner / iOS / privacy
+  - Priority: P2
+  - Target PR: assistant name personalization
+  - Status: Awaiting a separate product decision.
+  - Reason: The [B01 Apple artwork](../design/FITCHEF_MASCOT_ASSET_CANON.md#brand-b01-apple-artwork) establishes a shared public role. Personal naming requires its own storage, deletion and localization decisions.
+  - DoD: Approve the data lifecycle and localized fallback, then test opt-in naming, editing, removal, accessible speech and restoration of the default role without changing artwork, technical identifiers or access.
+
 <a id="ledger-p1-caddy-frontend-source"></a>
 - [ ] CADDY-01 — Qualify authored frontend source changes before merge
   - Owner: dev-operator / agent-coordinator

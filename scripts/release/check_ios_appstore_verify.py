@@ -44,7 +44,7 @@ EXPECTED_APPICON_MARKETING_ENTRY = {
 }
 # CAB-03 admitted baseline; a future asset PR rotates this validator-owned pin with the PNG.
 EXPECTED_APPICON_MARKETING_SHA256 = (
-    "f238b1eae8dd17dd8a30e4eaf15a16a9827462eec129e98770feb878a0e83c4b"  # pragma: allowlist secret
+    "3f1e0474b073b3bd3bf059289ecb25e5dc8dffa9b0aba7089dd2105972024456"  # pragma: allowlist secret
 )
 PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
 PRIVACY_MANIFEST = REPO_ROOT / "ios" / "PulsePlate" / "PrivacyInfo.xcprivacy"

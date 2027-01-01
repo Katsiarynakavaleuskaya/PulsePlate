@@ -495,7 +495,7 @@ final class FitChefSupportChoiceExperimentTests: XCTestCase {
                 "fitchef.support_choice.weekly.detail":
                     "Look at the next seven days.",
                 "fitchef.support_choice.agency":
-                    "FitChef shows both options. The choice is yours.",
+                    "The PulsePlate Assistant shows both options. The choice is yours.",
                 "fitchef.support_choice.confirm": "Confirm choice",
                 "fitchef.support_choice.dismiss": "Not now",
             ],
@@ -508,7 +508,7 @@ final class FitChefSupportChoiceExperimentTests: XCTestCase {
                 "fitchef.support_choice.weekly.detail":
                     "Сначала посмотреть на ближайшие семь дней.",
                 "fitchef.support_choice.agency":
-                    "FitChef покажет оба варианта, а выбор останется за вами.",
+                    "Помощник PulsePlate покажет оба варианта. Выбор за вами.",
                 "fitchef.support_choice.confirm": "Подтвердить выбор",
                 "fitchef.support_choice.dismiss": "Не сейчас",
             ],
@@ -521,7 +521,7 @@ final class FitChefSupportChoiceExperimentTests: XCTestCase {
                 "fitchef.support_choice.weekly.detail":
                     "Ver los próximos siete días.",
                 "fitchef.support_choice.agency":
-                    "FitChef te muestra ambas opciones. Tú eliges.",
+                    "El asistente de PulsePlate te muestra ambas opciones. Tú eliges.",
                 "fitchef.support_choice.confirm": "Confirmar elección",
                 "fitchef.support_choice.dismiss": "Ahora no",
             ],
@@ -768,7 +768,7 @@ final class FitChefSupportChoiceExperimentTests: XCTestCase {
         XCTAssertTrue(
             source.contains("horizontalSizeClass == .regular ? 72 : 64")
         )
-        XCTAssertTrue(source.contains("Image(\"FitChef\")"))
+        XCTAssertTrue(source.contains("Image(ppRequiredBundleAsset: \"FitChef\")"))
         XCTAssertTrue(source.contains(".scaledToFit()"))
         XCTAssertTrue(
             source.contains(
@@ -1399,7 +1399,7 @@ final class FitChefSupportChoiceExperimentTests: XCTestCase {
         )
         assertOrdered(
             [
-                "Image(\"FitChef\")",
+                "Image(ppRequiredBundleAsset: \"FitChef\")",
                 ".resizable()",
                 ".scaledToFit()",
                 ".frame(width: fitChefImageSize, height: fitChefImageSize)",

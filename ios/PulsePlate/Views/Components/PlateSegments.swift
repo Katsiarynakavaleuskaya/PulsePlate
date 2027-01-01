@@ -34,9 +34,14 @@ struct PlateSegments: View {
         .fill(Color.white.opacity(0.9))
         .frame(width: 60, height: 60)
         .overlay(
-          Image(systemName: "heart.fill")
-            .foregroundColor(.red)
-            .font(.title2)
+          Image(ppRequiredBundleAsset: "PulsePlateMark")
+            .renderingMode(.original)
+            .resizable()
+            .scaledToFit()
+            .frame(width: 44, height: 44)
+            .flipsForRightToLeftLayoutDirection(false)
+            .accessibilityHidden(true)
+            .allowsHitTesting(false)
         )
     }
   }

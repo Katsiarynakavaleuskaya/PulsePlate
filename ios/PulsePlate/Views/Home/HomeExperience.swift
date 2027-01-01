@@ -291,6 +291,8 @@ struct HomeExperienceScreen<Destination: View>: View {
         .background(PPDesignTokens.Brand.navy.ignoresSafeArea())
         .navigationTitle(localized("home.navigation.title"))
         .navigationBarTitleDisplayMode(.inline)
+        .toolbarBackground(.visible, for: .navigationBar)
+        .toolbarColorScheme(.dark, for: .navigationBar)
         .accessibilityIdentifier("home.screen")
     }
 

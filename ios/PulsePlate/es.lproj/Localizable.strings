@@ -138,7 +138,7 @@
 "home.action.today.detail" = "Abre la vista de nutrición de hoy.";
 "home.action.progress.title" = "Progreso";
 "home.action.progress.detail" = "Abre la vista de progreso.";
-"home.action.coach.title" = "FitChef Coach";
+"home.action.coach.title" = "Asistente de PulsePlate";
 "home.action.coach.detail" = "Elige por dónde empezar.";
 "home.action.week.title" = "Semana";
 "home.action.week.detail" = "Abre la planificación semanal.";
@@ -251,16 +251,16 @@
 "fitchef.support_choice.daily.detail" = "Centrarte en el día de hoy.";
 "fitchef.support_choice.weekly.title" = "Esta semana";
 "fitchef.support_choice.weekly.detail" = "Ver los próximos siete días.";
-"fitchef.support_choice.agency" = "FitChef te muestra ambas opciones. Tú eliges.";
+"fitchef.support_choice.agency" = "El asistente de PulsePlate te muestra ambas opciones. Tú eliges.";
 "fitchef.support_choice.confirm" = "Confirmar elección";
 "fitchef.support_choice.dismiss" = "Ahora no";
 
-"fitchef.coach_hub.navigation.title" = "FitChef Coach";
+"fitchef.coach_hub.navigation.title" = "Asistente de PulsePlate";
 "fitchef.coach_hub.header.title" = "¿Cómo quieres continuar?";
 "fitchef.coach_hub.header.description" = "Tú decides qué hacer a continuación.";
-"fitchef.coach_hub.ai_guidance.title" = "Preguntar a FitChef";
+"fitchef.coach_hub.ai_guidance.title" = "Preguntar al asistente";
 "fitchef.coach_hub.ai_guidance.detail" = "Haz una pregunta de bienestar y recibe orientación generada por AI.";
-"fitchef.coach_hub.ai_guidance.accessibility_hint" = "Abre «Preguntar a FitChef».";
+"fitchef.coach_hub.ai_guidance.accessibility_hint" = "Abre la pantalla para hacer una pregunta.";
 "fitchef.coach_hub.planning_direction.title" = "¿Por dónde quieres empezar?";
 "fitchef.coach_hub.planning_direction.detail" = "Tú eliges: «Hoy» o «Esta semana».";
 "fitchef.coach_hub.planning_direction.accessibility_hint" = "Abre las opciones «Hoy» o «Esta semana».";

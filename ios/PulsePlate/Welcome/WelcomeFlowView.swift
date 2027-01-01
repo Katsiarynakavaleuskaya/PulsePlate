@@ -41,6 +41,20 @@ struct WelcomeFlowView: View {
                 Text(stepA11yText)
                     .ppStyle(.caption, color: .secondary)
                     .accessibilityIdentifier("appstore.welcome.step")
+                    .padding(.trailing, step == .value ? 44 : 0)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .overlay(alignment: .trailing) {
+                        if step == .value {
+                            Image(ppRequiredBundleAsset: "PulsePlateMark")
+                                .renderingMode(.original)
+                                .resizable()
+                                .scaledToFit()
+                                .frame(width: 44, height: 44)
+                                .flipsForRightToLeftLayoutDirection(false)
+                                .accessibilityHidden(true)
+                                .allowsHitTesting(false)
+                        }
+                    }
 
                 Text(screenTitleKey)
                     .ppStyle(.largeTitle, color: .primary)

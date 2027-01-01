@@ -58,13 +58,13 @@ struct LottieAnimationView: View {
                     LottieView(animation: animation)
                         .playing(loopMode: .loop)
                 } else {
-                    Image("FitChef")
+                    Image(ppRequiredBundleAsset: "FitChef")
+                        .renderingMode(.original)
                         .resizable()
                         .scaledToFit()
                 }
             }
-            .accessibilityLabel("FitChef blink animation")
-            .accessibilityValue(playbackPolicy.statusText)
+            .accessibilityHidden(true)
 
             if showsPlaybackStatus {
                 Text(playbackPolicy.statusText)
@@ -104,7 +104,7 @@ struct AnimatedMascotBubbleLottie: View {
                     .foregroundStyle(.white)
                     .font(.body)
 
-                Text("FitChef")
+                Text("fitchef.coach_hub.navigation.title")
                     .font(.caption)
                     .foregroundStyle(.white.opacity(0.7))
             }
@@ -117,7 +117,6 @@ struct AnimatedMascotBubbleLottie: View {
             )
         }
         .accessibilityElement(children: .combine)
-        .accessibilityLabel(Text("FitChef, ") + Text(textKey))
     }
 }
 
