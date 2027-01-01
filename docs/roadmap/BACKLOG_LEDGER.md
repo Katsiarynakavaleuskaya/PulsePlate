@@ -27,10 +27,11 @@ If it is not recorded here — it does not exist.
 - [ ] BRAND-B01 — Integrate the approved Apple icon, in-app mark and assistant artwork
   - Owner: agent-coordinator / iOS
   - Priority: P1
-  - Target PR: BRAND-B01 Apple integration
-  - Status: In progress. The owner approved the artwork. App acceptance and merge remain open.
-  - Reason: Verify the transfer separately from artistic approval. Reconcile account consent copy after #2521 and locale coverage with #2520. CAB-09 owns the separate Mac application.
-  - Evidence: [Apple B01 inventory](../design/FITCHEF_MASCOT_ASSET_CANON.md#brand-b01-apple-artwork), [iOS checks](../../ios/AGENTS.md#conventions).
+  - Target PR: [#2542](https://github.com/Katsiarynakavaleuskaya/PulsePlate/pull/2542)
+  - Status: In review. [#2551](https://github.com/Katsiarynakavaleuskaya/PulsePlate/pull/2551) superseded the unmerged #2521. The iPhone and iPad consent tests verified the localized assistant name in English, Russian and Spanish after integration with #2520, #2522 and #2430.
+  - Reason: Technical acceptance of the transfer requires separate evidence from artwork approval. CAB-09 owns the Mac application.
+  - Evidence: [Apple B01 inventory](../design/FITCHEF_MASCOT_ASSET_CANON.md#brand-b01-apple-artwork), [iOS checks](../../ios/AGENTS.md#conventions), [consent scenarios](../../ios/PulsePlateUITests/UISmokeTests.swift). At `6f5bb2d3`, all 42 PNGs matched the approved exports. The rendering check covered eight strings including `account.coaching` and `account.notice` in 26 device and locale combinations. Each device used bundled resources for en-US, ru and es and isolated fixtures for ar-SA, ca, el, en-GB, it, nl-NL, pl, pt-BR, pt-PT and zh-Hant.
+  - Localization boundary: The [L01 inventory](../runbooks/IOS_APPSTORE_ASSETS_ROLLOUT.md#offline-apple-locale-inventory) found no remaining old assistant names in the app, down from 15 on `c9a2fa25`. It still reports nine companion metadata issues and 22 missing store packages (10 iOS, 12 macOS), with 20 absent client resource files counted separately. [Apple localization](#ledger-apple-locale-coverage) tracks these gaps. Fixture renders do not establish regional selection, translation approval or spoken VoiceOver output.
   - DoD: Verify the 18 icon slots, 15 P01 files, eight assistant roles, both mark placements, retained photos and installed app on iPhone and iPad. Record each of the 12 Apple locales plus existing Spanish on both families, distinguishing isolated language review from app availability, VoiceOver and navigation. Preserve access, internal keys and prior consent behavior. Require current-head checks, review, owner-authorized merge and post-merge evidence before closure. Track the missing recipe action separately below.
 
 <a id="ledger-p1-brand-b01-recipe-43-2"></a>
