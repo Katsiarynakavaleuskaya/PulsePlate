@@ -14,9 +14,5 @@ def resolve_module(name: str) -> ModuleType:
     return importlib.import_module(name)
 
 
-def resolve_legacy_app() -> ModuleType:
-    return resolve_module("legacy_app")
-
-
 def resolve_llm() -> ModuleType:
     return resolve_module("llm")

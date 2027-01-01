@@ -16,7 +16,7 @@ scripts/ops/check_staging_security.py:107 remove-by=2027-01-13 ref=PR-2513
 scripts/ci/check_trivy_ignore_policy_native.py:13 remove-by=2027-01-13 ref=PR-2513
 scripts/ci/check_trivy_ignore_policy_native.py:77 remove-by=2027-01-13 ref=PR-2513
 scripts/ci/prometheus_source_image.py:31 remove-by=2027-01-13 ref=PR-2513
-scripts/ci/prometheus_source_image.py:1204 remove-by=2027-01-13 ref=PR-2513
-scripts/ci/prometheus_source_image.py:3213 remove-by=2027-01-13 ref=PR-2513
-scripts/ci/prometheus_source_image.py:3442 remove-by=2027-01-13 ref=PR-2513
-scripts/ci/prometheus_source_image.py:5778 remove-by=2027-01-13 ref=PR-2513
+scripts/ci/prometheus_source_image.py:1227 remove-by=2027-01-13 ref=PR-2513
+scripts/ci/prometheus_source_image.py:3359 remove-by=2027-01-13 ref=PR-2513
+scripts/ci/prometheus_source_image.py:3588 remove-by=2027-01-13 ref=PR-2513
+scripts/ci/prometheus_source_image.py:5947 remove-by=2027-01-13 ref=PR-2513

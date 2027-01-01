@@ -27,9 +27,6 @@ DEFAULT_SCAN_PATHS = (
     "secure_config.py",
     "settings.py",
     "signed_links.py",
-    # Compatibility seam is intentionally excluded below, but keep it in the
-    # default path set so the exclusion is explicit and test-covered.
-    "legacy_app.py",
 )
 HTTPX_CLIENT_NAMES = frozenset({"Client", "AsyncClient"})
 EXCLUDED_DIR_PARTS = frozenset(
@@ -48,11 +45,6 @@ EXCLUDED_DIR_PARTS = frozenset(
         "htmlcov",
         "node_modules",
         "worktrees",
-    }
-)
-EXCLUDED_FILES = frozenset(
-    {
-        Path("legacy_app.py"),
     }
 )
 
@@ -294,15 +286,13 @@ class HttpxAppShortcutVisitor(ast.NodeVisitor):
 
 def _is_excluded(path: Path, repo_root: Path) -> bool:
     rel_path = path.relative_to(repo_root)
-    if rel_path in EXCLUDED_FILES:
-        return True
     if path.suffix != ".py" or path.name.endswith(".py.broken"):
         return True
     return any(part in EXCLUDED_DIR_PARTS for part in rel_path.parts)
 
 
 def iter_python_files(paths: list[Path], *, repo_root: Path) -> list[Path]:
-    """Return Python files to scan, with generated/local/legacy noise excluded."""
+    """Return Python files to scan, with generated/local noise excluded."""
 
     files: list[Path] = []
     for path in paths:

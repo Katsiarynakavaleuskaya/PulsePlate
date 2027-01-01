@@ -55,8 +55,12 @@ from scripts.ci.check_python_dependency_surfaces import (  # noqa: E402
 )
 from scripts.ci.install_locked_python_requirements import (  # noqa: E402
     APPROVED_INDEX_ENV_VAR,
+    PILLOW_BACKPORTS,
+    PILLOW_PRIVATE_VERSION,
     PSYCOPG_SDK_ENV,
+    pillow_backport_links,
     read_psycopg_c_sdk,
+    stage_pillow_backport,
     FileSnapshot,
     ValidatedWheel,
     inspect_locked_wheel,
@@ -2215,6 +2219,9 @@ def _collect_private_proxy_artifact_hashes(
     def fetch_one(artifact: tuple[str, str]) -> dict[str, str]:
         package, version = artifact
         normalized_package = normalize_project_name(package)
+        if (normalized_package, version) == ("pillow", PILLOW_PRIVATE_VERSION):
+            links = pillow_backport_links(credentialed_home=resolver_home)
+            return {name: PILLOW_BACKPORTS[name].sha256 for name in links}
         url = project_page_url(canonical_index, normalized_package)
         last_error: OSError | None = None
         for _attempt in range(ARTIFACT_ADMISSION_ATTEMPTS):
@@ -2301,9 +2308,16 @@ def _download_profile_wheels(
     _assert_private_directory(wheelhouse, label="Wheelhouse")
     if tuple(wheelhouse.iterdir()):
         raise RuntimeError("Wheelhouse must be empty before credentialed artifact download.")
+    if ("pillow", PILLOW_PRIVATE_VERSION) in _expected_artifacts(plans):
+        stage_pillow_backport(
+            wheelhouse=wheelhouse,
+            python_executable=sys.executable,
+            credentialed_home=Path(child_env["HOME"]),
+        )
     for plan in plans:
         resolver_artifacts = (plan.expected_artifacts | bootstrap_artifacts) - {
-            ("psycopg-c", "3.3.4")
+            ("psycopg-c", "3.3.4"),
+            ("pillow", PILLOW_PRIVATE_VERSION),
         }
         if not resolver_artifacts:
             continue

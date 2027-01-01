@@ -21,6 +21,8 @@ from pydantic import (
     model_validator,
 )
 
+from core.bayes.daily_adherence import DailyEstimate
+
 FitChefCoachingScenario = Literal[
     "mascot_insight",
     "weekly_reflection",
@@ -373,6 +375,38 @@ class CoachingGoalAuthoritySnapshotV1(BaseModel):
         raise ValueError("goal snapshot has no valid no_intervention mapping")
 
 
+class PlanningUnavailable(BaseModel):
+    """Abstention never exposes profile data, goal IDs or grant IDs."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    reason: Literal["disabled", "no_goal", "paused", "withdrawn", "outside_period", "no_permission"]
+
+
+class AccountPlanningGoal(BaseModel):
+    """Point-in-time planning context. Re-read before acting, never use as a credential."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid", strict=True, hide_input_in_errors=True)
+
+    revision: int = Field(gt=0)
+    goal: CoachingGoalAuthoritySnapshotV1
+    code: Literal["meal_planning"]
+    starts_on: date
+    ends_before: date
+    permission_ref: OpaqueGoalRef
+    notice_version: OpaqueGoalRef
+    purpose: Literal["planning_prompts"]
+
+    @model_validator(mode="after")
+    def _require_active_goal(self) -> "AccountPlanningGoal":
+        if not self.goal.has_active_authority or self.starts_on >= self.ends_before:
+            raise ValueError("planning requires an active goal and valid period")
+        return self
+
+
+AccountPlanningContext = AccountPlanningGoal | PlanningUnavailable
+
+
 class UserCoachingStateV1(BaseModel):
     """Internal immutable coaching state, derived from backend truth only."""
 
@@ -384,6 +418,7 @@ class UserCoachingStateV1(BaseModel):
     profile: ProfileSignalSnapshot = Field(default_factory=ProfileSignalSnapshot)
     goal: CoachingGoalAuthoritySnapshotV1 = Field(default_factory=CoachingGoalAuthoritySnapshotV1)
     adherence: AdherenceSnapshot = Field(default_factory=AdherenceSnapshot)
+    daily_adherence: DailyEstimate | None = None
     recent_behavior: RecentBehaviorSnapshot = Field(default_factory=RecentBehaviorSnapshot)
     available_scenarios: tuple[FitChefCoachingScenario, ...] = ("mascot_insight",)
     coaching_urgency: float = Field(default=0.0, ge=0.0, le=1.0)

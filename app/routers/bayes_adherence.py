@@ -6,15 +6,18 @@ EN: Bayesian adherence API endpoints.
 
 from __future__ import annotations
 
+from functools import partial
+
 from fastapi import APIRouter, Depends, Query
 from fastapi.concurrency import run_in_threadpool
 from sqlalchemy.orm import Session
 
 from app.middleware.api_tiers import CurrentUser, get_current_user, require_pro_tier
+from app.routers._helpers import lock_adherence_writer, run_adherence_write
 from app.schemas.bayes_adherence import AdherenceEventRequest, AdherenceResponse
 from core.analyzer.store_cache import TTLCacheAnalyzerStore
 from core.analyzer.store_sqlalchemy import SQLAlchemyAnalyzerStore
-from core.bayes.adherence_service import AdherenceService
+from core.bayes.adherence_service import AdherenceResult, AdherenceService
 from core.db import get_session
 
 BAYES_ADHERENCE_ROUTE_SPECS: tuple[tuple[str, str, bool], ...] = (
@@ -47,6 +50,25 @@ def get_adherence_service(session: Session = Depends(get_session)) -> AdherenceS
     return AdherenceService(store=store)
 
 
+def _record_direct(
+    session: Session,
+    service: AdherenceService,
+    subject_id: int,
+    payload: AdherenceEventRequest,
+) -> AdherenceResult:
+    try:
+        lock_adherence_writer(session, subject_id)
+        return service.record_event(
+            user_id=subject_id,
+            event_type=payload.event_type,
+            weight=payload.weight,
+            analyzer_key=payload.analyzer_key,
+        )
+    except Exception:
+        session.rollback()
+        raise
+
+
 @router.post(
     "/event",
     response_model=AdherenceResponse,
@@ -56,6 +78,7 @@ async def record_event(
     payload: AdherenceEventRequest,
     current_user: CurrentUser = Depends(get_current_user),
     service: AdherenceService = Depends(get_adherence_service),
+    session: Session = Depends(get_session),
 ) -> AdherenceResponse:
     """Record an adherence event (meal_logged or slip).
 
@@ -74,12 +97,9 @@ async def record_event(
         user identity is derived from auth context to prevent horizontal privilege escalation.
         Each API key has isolated Bayesian state.
     """
-    result = await run_in_threadpool(
-        service.record_event,
-        user_id=current_user.user_id,
-        event_type=payload.event_type,
-        weight=payload.weight,
-        analyzer_key=payload.analyzer_key,
+    result = await run_adherence_write(
+        current_user.user_id,
+        partial(_record_direct, session, service, current_user.user_id, payload),
     )
     return AdherenceResponse(
         user_id=result.user_id,

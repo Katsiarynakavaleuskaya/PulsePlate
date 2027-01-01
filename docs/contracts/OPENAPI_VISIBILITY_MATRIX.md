@@ -16,7 +16,21 @@
 | `/api/v1/pro/*` | PRO | ✅ Show | Pro surface (canonical PRO tier) |
 | `/api/v1/vip/*` | VIP | ✅ Show | VIP surface (canonical VIP tier) |
 
-**Rule:** Only canonical namespaces appear in public OpenAPI.
+The exact public account exceptions are `POST /api/v1/auth/apple/start`,
+`POST /api/v1/auth/apple/exchange`, `GET /api/v1/account/me` and
+`POST /api/v1/auth/logout`. The last two use the AccountBearer scheme.
+The four additional exact profile operations also require AccountBearer.
+
+- `GET /api/v1/account/profile`
+- `POST /api/v1/account/profile/preview`
+- `POST /api/v1/account/profile/confirm`
+- `POST /api/v1/account/profile/restrict`
+
+The account and profile write features default off. OpenAPI visibility
+is independent of runtime flags. Other account paths, internal profile
+export and purge helpers and the internal Users API remain outside this
+exception. See `app/bootstrap/openapi.py:40` and the
+[account API contract](API_CANONICAL_MAP.md#native-account-operations).
 
 ---
 

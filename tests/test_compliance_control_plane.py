@@ -81,7 +81,7 @@ def test_privacy_payload_contains_additive_control_plane_fields() -> None:
     assert "/api/v1/pro/nutrition/plate" in endpoints
     assert "/api/v1/pro/nutrition/bmr" in endpoints
     assert "/api/v1/pro/nutrition/gaps" in endpoints
-    assert "/api/v1/premium/plate" in endpoints
+    assert "/api/v1/premium/plate" not in endpoints
     assert "/api/v1/pro/fitchef/explain" in llm_processing_endpoints
     assert "/api/v1/vip/fitchef/insight" in llm_processing_endpoints
     assert "/api/v1/vip/fitchef/insight" in pseudonymous_endpoints
@@ -196,7 +196,7 @@ def test_transparency_registry_covers_core_healthish_surfaces() -> None:
     assert "/api/v1/pro/nutrition/plate" in nutrition_endpoints
     assert "/api/v1/pro/nutrition/bmr" in nutrition_endpoints
     assert "/api/v1/pro/nutrition/gaps" in nutrition_endpoints
-    assert "/api/v1/premium/plate" in nutrition_endpoints
+    assert "/api/v1/premium/plate" not in nutrition_endpoints
     fitchef_surface = registry["fitchef_structured_v1"]
     fitchef_endpoints = cast(list[str], fitchef_surface["endpoints"])
     assert fitchef_surface["analysis_kind"] == "automated AI-assisted wellness coaching structure"
@@ -574,7 +574,9 @@ def test_dsar_delete_helper_rolls_back_and_logs_on_delete_failure(
             self.rollback_called = False
 
         def get(self, _model: object, _user_id: int) -> object:
-            return object()
+            from core.models import User
+
+            return User(email="synthetic@example.com", name="Legacy")
 
         def execute(self, _statement: object) -> object:
             raise RuntimeError("delete boom")
@@ -629,5 +631,19 @@ def test_dsar_helpers_apply_db_rls_context(monkeypatch: pytest.MonkeyPatch) -> N
         "delete_direct_user_artifacts",
     ):
         helper_trace = [event for event in trace if event[1] == helper_name]
-        assert helper_trace[0] == ("apply", helper_name, 17)
-        assert any(event[0] in {"get", "execute"} for event in helper_trace[1:])
+        assert helper_trace[:2] == [("get", helper_name, None), ("apply", helper_name, 17)]
+        assert any(event[0] == "execute" for event in helper_trace[2:])
+
+    from core.models import User
+
+    trace.clear()
+    session.get.side_effect = None
+    session.get.return_value = User(email=None, name=None)
+    for helper in (
+        export_direct_user_artifacts,
+        build_direct_user_deletion_plan,
+        delete_direct_user_artifacts,
+    ):
+        with pytest.raises(ValueError, match="verified account ownership"):
+            helper(session=cast(Session, session), user_id=17)
+    assert not trace

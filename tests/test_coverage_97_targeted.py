@@ -127,7 +127,7 @@ class TestCoverage97Targeted:
         "endpoint,payload,expected_status,headers",
         [
             (
-                "/api/v1/premium/targets",
+                "/api/v1/pro/nutrition/targets",
                 {
                     "age": 30,
                     "sex": "male",
@@ -136,7 +136,7 @@ class TestCoverage97Targeted:
                     "activity": "moderate",
                 },
                 200,
-                {"X-API-Key": "test_key"},
+                None,
             ),
             (
                 "/premium_targets",
@@ -164,16 +164,27 @@ class TestCoverage97Targeted:
             ),
         ],
     )
-    def test_app_premium_endpoints(self, app_client, endpoint, payload, expected_status, headers):
+    def test_app_premium_endpoints(
+        self,
+        app_client: TestClient,
+        endpoint: str,
+        payload: dict[str, object],
+        expected_status: int,
+        headers: dict[str, str] | None,
+        pro_headers: dict[str, str],
+    ) -> None:
         """Test premium endpoints with specific expected status codes and response validation"""
-        response = app_client.post(endpoint, json=payload, headers=headers)
+        response = app_client.post(
+            endpoint, json=payload, headers=pro_headers if headers is None else headers
+        )
 
-        assert response.status_code in [200, 422, 404, 401, 403]
+        assert response.status_code == expected_status
 
         # Validate response body structure for successful responses
         if expected_status == 200:
+            assert response.headers["content-type"].startswith("application/json")
             response_data = response.json()
-            if endpoint in ["/api/v1/premium/targets", "/premium_targets"]:
+            if endpoint in ["/api/v1/pro/nutrition/targets", "/premium_targets"]:
                 assert "kcal_daily" in response_data
                 assert "macros" in response_data
             elif endpoint == "/premium_bmr":

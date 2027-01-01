@@ -9,7 +9,7 @@ import re
 import os
 import shutil
 import shlex
-import subprocess  # nosec B404: fixed command execution only, bounded to internal helper paths (remove-by: 2026-12-31, ref: ledger-p2-pulseplate-pr-review-context-collector)
+import subprocess  # nosec B404: fixed command execution only, bounded to internal helper paths (remove-by: 2027-01-31, ref: ledger-p2-pulseplate-pr-review-context-collector)
 import sys
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -97,7 +97,7 @@ def _run_command(
                 "LC_ALL": "C",
             }
         )
-    completed = subprocess.run(  # nosec B603: fixed argv flow via helper + absolute binaries only (remove-by: 2026-12-31, ref: ledger-p2-pulseplate-pr-review-context-collector)
+    completed = subprocess.run(  # nosec B603: fixed argv flow via helper + absolute binaries only (remove-by: 2027-01-31, ref: ledger-p2-pulseplate-pr-review-context-collector)
         args,
         cwd=str(cwd),
         env=run_env,

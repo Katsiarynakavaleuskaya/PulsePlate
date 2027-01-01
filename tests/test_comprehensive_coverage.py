@@ -372,6 +372,7 @@ class TestComprehensiveCoverage:
     def test_premium_plate_endpoint_success(
         self,
         monkeypatch: pytest.MonkeyPatch,
+        pro_headers: dict[str, str],
     ) -> None:
         """Test premium plate endpoint success case."""
         monkeypatch.setenv("FEATURE_PREMIUM_NUTRITION", "true")
@@ -393,7 +394,9 @@ class TestComprehensiveCoverage:
             "calculate_all_tdee",
             mock_calc_tdee,
         )
-        self._assert_premium_plate_success(mock_calc_bmr, mock_calc_tdee, mock_make_plate)
+        self._assert_premium_plate_success(
+            mock_calc_bmr, mock_calc_tdee, mock_make_plate, pro_headers
+        )
 
     def _create_premium_plate_mock_data(self) -> Dict[str, Any]:
         """Create mock plate data for premium plate endpoint tests.
@@ -476,6 +479,7 @@ class TestComprehensiveCoverage:
         mock_calc_bmr: MagicMock,
         mock_calc_tdee: MagicMock,
         mock_make_plate: MagicMock,
+        pro_headers: dict[str, str],
     ) -> None:
         """Test helper for premium plate endpoint success path.
 
@@ -498,11 +502,12 @@ class TestComprehensiveCoverage:
         }
 
         response = self.client.post(
-            "/api/v1/premium/plate", json=payload, headers={"X-API-Key": "test_key"}
+            "/api/v1/pro/nutrition/plate", json=payload, headers=pro_headers
         )
 
         # Assertions stay in test body
         assert response.status_code == 200
+        assert response.headers["content-type"].startswith("application/json")
         data = response.json()
         assert "kcal" in data
         assert "macros" in data
@@ -511,6 +516,7 @@ class TestComprehensiveCoverage:
     def test_premium_plate_endpoint_value_error(
         self,
         monkeypatch: pytest.MonkeyPatch,
+        pro_headers: dict[str, str],
     ) -> None:
         """Test premium plate endpoint with ValueError."""
         monkeypatch.setenv("FEATURE_PREMIUM_NUTRITION", "true")
@@ -531,7 +537,7 @@ class TestComprehensiveCoverage:
         }
 
         response = self.client.post(
-            "/api/v1/premium/plate", json=payload, headers={"X-API-Key": "test_key"}
+            "/api/v1/pro/nutrition/plate", json=payload, headers=pro_headers
         )
         # ValueError is caught and returns 400 (not 422 which is for schema validation)
         assert response.status_code == 400
@@ -539,6 +545,7 @@ class TestComprehensiveCoverage:
     def test_premium_plate_endpoint_general_exception(
         self,
         monkeypatch: pytest.MonkeyPatch,
+        pro_headers: dict[str, str],
     ) -> None:
         """Test premium plate endpoint with general exception."""
         monkeypatch.setenv("FEATURE_PREMIUM_NUTRITION", "true")
@@ -559,11 +566,11 @@ class TestComprehensiveCoverage:
         }
 
         response = self.client.post(
-            "/api/v1/premium/plate", json=payload, headers={"X-API-Key": "test_key"}
+            "/api/v1/pro/nutrition/plate", json=payload, headers=pro_headers
         )
         assert response.status_code == 500
 
-    def test_premium_plate_missing_nh3_returns_424(self) -> None:
+    def test_premium_plate_missing_nh3_returns_424(self, pro_headers: dict[str, str]) -> None:
         """Test premium plate endpoint returns 424 when nh3 dependency is missing."""
         from core.data_sanitizer import MissingOptionalDependencyError
 
@@ -589,12 +596,13 @@ class TestComprehensiveCoverage:
                 }
 
                 response = self.client.post(
-                    "/api/v1/premium/plate",
+                    "/api/v1/pro/nutrition/plate",
                     json=payload,
-                    headers={"X-API-Key": "test_key"},
+                    headers=pro_headers,
                 )
 
         assert response.status_code == 424
+        assert response.headers["content-type"].startswith("application/json")
         body = response.json()
         assert isinstance(body.get("detail"), dict)
         detail = body["detail"]
@@ -603,7 +611,7 @@ class TestComprehensiveCoverage:
         assert detail.get("message", "").startswith("HTML sanitization library (nh3)")
         assert "pip install nh3" in detail.get("action", "")
 
-    def test_who_targets_endpoint_success(self) -> None:
+    def test_who_targets_endpoint_success(self, pro_headers: dict[str, str]) -> None:
         """Test WHO targets endpoint success case."""
         with patch("core.recommendations.build_nutrition_targets") as mock_build_targets:
             mock_targets = MagicMock()
@@ -637,17 +645,18 @@ class TestComprehensiveCoverage:
                 }
 
                 response = self.client.post(
-                    "/api/v1/premium/targets",
+                    "/api/v1/pro/nutrition/targets",
                     json=payload,
-                    headers={"X-API-Key": "test_key"},
+                    headers=pro_headers,
                 )
                 assert response.status_code == 200
+                assert response.headers["content-type"].startswith("application/json")
                 data = response.json()
                 assert "kcal_daily" in data
                 assert "macros" in data
                 assert "water_ml" in data
 
-    def test_who_targets_endpoint_value_error(self) -> None:
+    def test_who_targets_endpoint_value_error(self, pro_headers: dict[str, str]) -> None:
         """Test WHO targets endpoint with ValueError returns fallback (200)."""
         os.environ["FEATURE_PREMIUM_NUTRITION"] = "true"
         with patch("core.recommendations.build_nutrition_targets") as mock_build_targets:
@@ -662,17 +671,18 @@ class TestComprehensiveCoverage:
             }
 
             response = self.client.post(
-                "/api/v1/premium/targets",
+                "/api/v1/pro/nutrition/targets",
                 json=payload,
-                headers={"X-API-Key": "test_key"},
+                headers=pro_headers,
             )
             # Endpoint now returns 200 with fallback targets when build_nutrition_targets fails
             assert response.status_code == 200
+            assert response.headers["content-type"].startswith("application/json")
             data = response.json()
             assert "macros" in data
             assert "kcal_daily" in data
 
-    def test_who_targets_endpoint_general_exception(self) -> None:
+    def test_who_targets_endpoint_general_exception(self, pro_headers: dict[str, str]) -> None:
         """Unexpected target-builder failures return a stable 500 envelope."""
         os.environ["FEATURE_PREMIUM_NUTRITION"] = "true"
         with patch("core.recommendations.build_nutrition_targets") as mock_build_targets:
@@ -687,15 +697,15 @@ class TestComprehensiveCoverage:
             }
 
             response = self.client.post(
-                "/api/v1/premium/targets",
+                "/api/v1/pro/nutrition/targets",
                 json=payload,
-                headers={"X-API-Key": "test_key"},
+                headers=pro_headers,
             )
             assert response.status_code == 500
             assert response.headers["content-type"].startswith("application/json")
             assert response.json() == {"detail": "WHO targets calculation failed"}
 
-    def test_nutrient_gaps_endpoint_success(self) -> None:
+    def test_nutrient_gaps_endpoint_success(self, pro_headers: dict[str, str]) -> None:
         """Test nutrient gaps endpoint success case."""
         with (
             patch("core.menu_engine.analyze_nutrient_gaps") as mock_analyze,
@@ -745,17 +755,18 @@ class TestComprehensiveCoverage:
                 }
 
                 response = self.client.post(
-                    "/api/v1/premium/gaps",
+                    "/api/v1/pro/nutrition/gaps",
                     json=payload,
-                    headers={"X-API-Key": "test_key"},
+                    headers=pro_headers,
                 )
                 assert response.status_code == 200
+                assert response.headers["content-type"].startswith("application/json")
                 data = response.json()
                 assert "gaps" in data
                 assert "food_recommendations" in data
                 assert "adherence_score" in data
 
-    def test_nutrient_gaps_endpoint_value_error(self) -> None:
+    def test_nutrient_gaps_endpoint_value_error(self, pro_headers: dict[str, str]) -> None:
         """Test nutrient gaps endpoint with ValueError."""
         payload = {
             "consumed_nutrients": {"protein_g": 80, "fat_g": 60, "carbs_g": 200},
@@ -769,12 +780,10 @@ class TestComprehensiveCoverage:
             },
         }
 
-        response = self.client.post(
-            "/api/v1/premium/gaps", json=payload, headers={"X-API-Key": "test_key"}
-        )
+        response = self.client.post("/api/v1/pro/nutrition/gaps", json=payload, headers=pro_headers)
         assert response.status_code == 422
 
-    def test_nutrient_gaps_endpoint_general_exception(self) -> None:
+    def test_nutrient_gaps_endpoint_general_exception(self, pro_headers: dict[str, str]) -> None:
         """Test nutrient gaps endpoint with general exception.
 
         This test uses patch to deterministically trigger the exception path
@@ -798,7 +807,7 @@ class TestComprehensiveCoverage:
             }
 
             response = self.client.post(
-                "/api/v1/premium/gaps", json=payload, headers={"X-API-Key": "test_key"}
+                "/api/v1/pro/nutrition/gaps", json=payload, headers=pro_headers
             )
             # With exception in score_nutrient_coverage, should return 500
             assert response.status_code == 500

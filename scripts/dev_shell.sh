@@ -15,17 +15,51 @@ if [[ -z "${PULSEPLATE_PSYCOPG_C_SDK:-}" || -z "${PULSEPLATE_BOOTSTRAP_WHEELHOUS
   return 1
 fi
 
-set -euo pipefail
-
-ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+ROOT_DIR="$(CDPATH= cd -P -- "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)" || return 1
 VENV_DIR="$ROOT_DIR/.venv"
 PYTHON_BIN="${PYTHON_BIN:-python3}"
 INSTALLER_SCRIPT="$ROOT_DIR/scripts/ci/install_locked_python_requirements.py"
 
+dev_shell_check_paths() {
+  # bin/python itself is normally a symlink to the base interpreter.
+  local path
+  for path in "$VENV_DIR" "$VENV_DIR/bin" "$VENV_DIR/pyvenv.cfg" "$VENV_DIR/bin/activate"; do
+    if [[ -L "$path" ]]; then
+      echo "Refusing redirected backend environment path: $path" >&2
+      return 1
+    fi
+  done
+}
+
+dev_shell_check_paths || return 1
+set -euo pipefail
+
+dev_shell_has_locked_pgvector() {
+  "$VENV_DIR/bin/python" -I - "$INSTALLER_SCRIPT" <<'PY'
+import runpy
+import sys
+from importlib.metadata import version
+
+installer = runpy.run_path(sys.argv[1])
+pins = installer["_exact_locked_artifacts"]([installer["DEFAULT_TEST_REQUIREMENTS_FILE"]])
+try:
+    from pgvector.sqlalchemy import VECTOR
+    if not callable(VECTOR) or ("pgvector", version("pgvector")) not in pins:
+        raise SystemExit(1)
+except ImportError:
+    raise SystemExit(1)
+PY
+}
+
+dev_shell_venv_exists() {
+  [[ -f "$VENV_DIR/pyvenv.cfg" && -x "$VENV_DIR/bin/python" && -f "$VENV_DIR/bin/activate" ]]
+}
+
 create_venv() {
-  if [[ ! -f "$VENV_DIR/pyvenv.cfg" || ! -x "$VENV_DIR/bin/python" ]]; then
+  if ! dev_shell_venv_exists; then
     echo "🆕 Создаём виртуальное окружение в $VENV_DIR"
-    "$PYTHON_BIN" -m venv "$VENV_DIR"
+    "$PYTHON_BIN" -m venv "$VENV_DIR" || return 1
+    dev_shell_check_paths || return 1
   fi
 
   echo "⬆️  Обновление зависимостей через locked installer"
@@ -33,19 +67,39 @@ create_venv() {
     "$VENV_DIR/bin/python" "$INSTALLER_SCRIPT" \
     --python-executable "$VENV_DIR/bin/python" \
     --constraints-file "$ROOT_DIR/constraints.txt" \
-    --install-dev --consume-only \
+    --install-test --install-dev --consume-only \
     --wheelhouse-dir "$PULSEPLATE_BOOTSTRAP_WHEELHOUSE" \
     --psycopg-sdk "$PULSEPLATE_PSYCOPG_C_SDK" \
     --require-virtualenv >/dev/null
 }
 
-if [[ ! -d "$VENV_DIR" ]] || [[ ! -f "$VENV_DIR/bin/activate" ]]; then
-  create_venv
+if ! dev_shell_venv_exists || ! dev_shell_has_locked_pgvector; then
+  create_venv || return 1
+  if ! dev_shell_has_locked_pgvector; then
+    echo "The backend requires importable pgvector at the test lock version with callable pgvector.sqlalchemy.VECTOR." >&2
+    echo "If you own $VENV_DIR, recreate only that environment from the verified SDK and wheelhouse." >&2
+    return 1
+  fi
 fi
 
-if [[ -z "${VIRTUAL_ENV:-}" || "$VIRTUAL_ENV" != "$VENV_DIR" ]]; then
+dev_shell_is_active() {
+  [[ "${VIRTUAL_ENV:-}" == "$VENV_DIR" && "$(command -v python)" == "$VENV_DIR/bin/python" ]]
+}
+
+dev_shell_activate() {
+  local previous_path="$PATH"
+  unset VIRTUAL_ENV
   # shellcheck disable=SC1091
-  source "$VENV_DIR/bin/activate"
+  if ! source "$VENV_DIR/bin/activate" || ! dev_shell_is_active; then
+    export PATH="$previous_path"
+    unset VIRTUAL_ENV
+    echo "Backend activation did not select $VENV_DIR. Check for a relocated environment." >&2
+    return 1
+  fi
+}
+
+if ! dev_shell_is_active; then
+  dev_shell_activate || return 1
   echo "✅ Активировано виртуальное окружение: $VENV_DIR"
 fi
 

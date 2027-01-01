@@ -29,8 +29,8 @@
     "yaml": "2.8.3"
   },
   "dependencies": {
-    "docx": "^9.7.1",
-    "thesvg": "^2.0.1"
+    "docx": "^9.19.0",
+    "thesvg": "^4.0.0"
   },
   "devDependencies": {
     "@cspell/dict-data-science": "^2.0.9",

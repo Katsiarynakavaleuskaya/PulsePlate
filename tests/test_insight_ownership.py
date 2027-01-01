@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import ast
 from pathlib import Path
 
 from fastapi import FastAPI
@@ -12,7 +11,6 @@ import pytest
 from app.routers import legacy_insight as insight_router
 from app.schemas import insight as insight_schemas
 from app.services import insight_application_service, insight_compat
-from tests.helpers.module_resolve import resolve_legacy_app
 from tests.helpers.route_lookup import find_single_route
 
 _CANONICAL_MODULES = (
@@ -53,38 +51,6 @@ def test_insight_contracts_and_callables_have_canonical_owners() -> None:
     assert insight_compat.insight.__module__ == insight_compat.__name__
 
 
-def test_obsolete_legacy_insight_injection_bindings_are_absent() -> None:
-    legacy_app = resolve_legacy_app()
-
-    for name in (
-        "_DirectInsightProviderStub",
-        "_enforce_vip_llm_monthly_quota",
-        "_require_ai_generated_insight_notice",
-        "require_safe_ai_agent_input",
-    ):
-        assert not hasattr(legacy_app, name)
-
-
-def test_legacy_app_no_longer_defines_insight_models_or_dead_helpers() -> None:
-    tree = ast.parse(Path("legacy_app.py").read_text(encoding="utf-8"))
-    definitions = {
-        node.name
-        for node in ast.walk(tree)
-        if isinstance(node, (ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef))
-    }
-
-    assert definitions.isdisjoint(
-        {
-            "InsightRequest",
-            "RAGSourceItem",
-            "InsightResponse",
-            "_ensure_insight_text_length",
-            "_build_insight_prompt",
-            "_build_rag_source_items",
-        }
-    )
-
-
 def test_insight_router_response_models_are_canonical(app: FastAPI) -> None:
     for path in ("/api/v1/insight", "/insight"):
         route = find_single_route(app, path, "POST", family_label="legacy insight")
@@ -108,29 +74,20 @@ def test_insight_runtime_test_family_does_not_use_legacy_facade() -> None:
         ("/insight", "insight"),
     ],
 )
-def test_insight_router_uses_canonical_adapter_after_facade_rebinding(
+def test_insight_router_uses_canonical_adapter(
     client: TestClient,
     monkeypatch: pytest.MonkeyPatch,
     vip_headers: dict[str, str],
     path: str,
     callable_name: str,
 ) -> None:
-    legacy_app = resolve_legacy_app()
     monkeypatch.setenv("FEATURE_INSIGHT", "true")
-
-    assert not hasattr(legacy_app, "_execute_insight_request")
-    assert not hasattr(legacy_app, callable_name)
-
-    def _legacy_must_not_run(*_args: object, **_kwargs: object) -> None:
-        pytest.fail("canonical router must ignore legacy facade rebinding")
 
     async def _canonical_response(
         *_args: object, **_kwargs: object
     ) -> insight_schemas.InsightResponse:
         return insight_schemas.InsightResponse(provider="canonical", insight="ok")
 
-    monkeypatch.setattr(legacy_app, "_execute_insight_request", _legacy_must_not_run, raising=False)
-    monkeypatch.setattr(legacy_app, callable_name, _legacy_must_not_run, raising=False)
     monkeypatch.setattr(
         insight_compat,
         "_enforce_vip_llm_monthly_quota",

@@ -730,7 +730,6 @@ def test_bootstrap_rejects_extra_ws_member(monkeypatch: pytest.MonkeyPatch) -> N
 
 def test_canonical_http_stack_owns_rate_limiting_call_site() -> None:
     main_module = ast.parse(Path("app/main.py").read_text(encoding="utf-8"))
-    legacy_module = ast.parse(Path("legacy_app.py").read_text(encoding="utf-8"))
 
     assert any(
         isinstance(node, ast.ImportFrom)
@@ -746,11 +745,6 @@ def test_canonical_http_stack_owns_rate_limiting_call_site() -> None:
         and isinstance(node.args[0], ast.Name)
         and node.args[0].id == "target_app"
         for node in ast.walk(main_module)
-    )
-    assert not any(
-        isinstance(node, ast.Name)
-        and node.id in {"wire_rate_limiting", "register_http_middleware_stack"}
-        for node in ast.walk(legacy_module)
     )
 
 

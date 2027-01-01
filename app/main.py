@@ -22,7 +22,6 @@ from settings import get_runtime_env_name
 from app.bootstrap.application import app
 
 # Register observability infrastructure (middleware + /metrics endpoint)
-# This must be done here, not in legacy_app.py, to keep legacy as a thin proxy
 from app.bootstrap.direct_api_root import (
     LEGACY_BMI_WEB_ROUTE,
     serve_direct_api_root_probe,
@@ -45,11 +44,16 @@ from app.effective_routes import (
     route_path,
     route_responses,
 )
-from app.bootstrap.route_family import RouteMemberContract, ensure_route_family_registered
+from app.bootstrap.route_family import (
+    RouteMemberContract,
+    ensure_route_family_registered,
+    route_member_contracts_from_router,
+)
 from app.middleware.api_tiers import get_current_user, require_pro_tier, require_vip_tier
 from app.routers.creative_research_internal import router as creative_research_internal_router
 from app.routers.paywall_analytics import router as paywall_analytics_router
 import app.routers.realtime_ws as realtime_ws
+from app.routers.account import router as account_router
 from app.routers.admin_operations import (
     ADMIN_OPERATION_ROUTE_SPECS,
     router as admin_operations_router,
@@ -825,7 +829,7 @@ def _assert_no_duplicate_ws_route(target_app: FastAPI | None = None) -> None:
         if path in existing_paths:
             raise RuntimeError(
                 f"Duplicate {path} route detected. "
-                "Check legacy_app.py or other router registration points."
+                "Check WebSocket router registration in app.main."
             )
 
 
@@ -1425,6 +1429,12 @@ def ensure_canonical_app_bootstrap(target_app: FastAPI) -> FastAPI:
     _include_business_router_if_enabled(app)
     _include_food_catalog_routers_if_needed(app)
     _include_users_router_if_needed(app)
+    ensure_route_family_registered(
+        app,
+        family_name="Account",
+        routers=(account_router,),
+        members=route_member_contracts_from_router("Account", account_router),
+    )
     _include_test_router_if_enabled(app)
     _include_plan_export_routers_if_needed(app)
     _include_shoplist_export_router_if_needed(app)

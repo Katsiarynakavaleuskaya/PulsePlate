@@ -13,6 +13,84 @@ date for the eight default inputs. Use the native fetcher's `--artifact
 alertmanager` selector for the source/UI pair. Keep historical controls
 isolated and network-free under their original qualification handoff.
 
+## December 27 source review
+
+DEP-SOURCE-01 reviewed the ten inputs from `0153b2be7` on 2026-12-27.
+The new base `e48e8dfd9` after #2487 has the same ten catalog inputs.
+Retain eight inputs and replace the two linked archives below. Keep
+`generated_at` at 2026-10-04. The [catalog](scripts/ci/docker_source_artifacts.json)
+owns the archive names, exact URLs, SHA3-256 values and effective deadline.
+
+| Source | Decision and primary evidence |
+| --- | --- |
+| SQLite 3.54.1 | Retain the amalgamation with the October fixes for existing local consumers. Reassess before accepting untrusted SQL or databases. Version 3.55.0 changes SQL limits and DDL. [Changes](https://sqlite.org/changes.html), [CVE dispositions](https://sqlite.org/cves.html). |
+| util-linux 2.42.3 | Retain only libuuid. Verify removal of libblkid, the component in the [December advisory](https://github.com/util-linux/util-linux/security/advisories/GHSA-j69r-f6qq-4874), in each final image. |
+| PCRE2 10.49 | Replace with [10.50](https://github.com/PCRE2Project/pcre2/releases/tag/pcre2-10.50). The shared 8-bit JIT build falls in the affected range of [GHSA-xp6h-2mfg-88g9](https://github.com/PCRE2Project/pcre2/security/advisories/GHSA-xp6h-2mfg-88g9). |
+| SLJIT | Replace `de0259c7` with [the exact commit](https://github.com/zherczeg/sljit/commit/23d64b71b8f5fa51d774a01459770f7e1b68d371) selected by the [10.50 tree](https://github.com/PCRE2Project/pcre2/tree/0553d50c83f3862d5100518110f83ff7f7fe3e49/deps). |
+| zlib 1.4 | Retain the signed November [stable release](https://github.com/madler/zlib/releases/tag/v1.4) for the shared decompressor. |
+| ncurses 6.6-20261121 | Retain for terminfo, wide libraries and infocmp. Reassess changes to newterm, wide input and terminal rendering consumers against [upstream changes](https://invisible-island.net/ncurses/NEWS.html#index-t20261226). |
+| OpenSSL 3.5.10 | Retain conditionally for the reviewed TLS paths. The [December 22 advisories](https://openssl-library.org/news/secadv/20261222.txt) concern custom callbacks accepting verification failures and DTLS. CPython 3.13.14 uses TLS and default verification. libpq preserves the verification result. No patch is claimed. Reassess on a [signed release](https://openssl-library.org/source/) or consumer change. |
+| PostgreSQL 18.6 | Retain only the GSS-disabled libpq client. The [18.7 leak correction](https://www.postgresql.org/docs/release/18.7/) concerns repeated GSS connections. |
+| Alertmanager source | Retain [v0.34.2](https://github.com/prometheus/alertmanager/releases/tag/v0.34.2) at `e8349048265ccc0871c3d0d668b05eacc68baf50` with the unchanged global email receiver. Reassess timeout maintenance at the next release. |
+| Alertmanager UI | Retain the paired [release asset](https://api.github.com/repos/prometheus/alertmanager/releases/tags/v0.34.2) 688096364. All 931,818 bytes matched the release SHA-256 and catalog SHA3-256. |
+
+GPG verified tag `3ad38f96b143fb58311bd7cbf54b994a5bd23109` under the
+[PCRE2 signing key](https://github.com/PCRE2Project/pcre2/security)
+`A95536204A3BB489715231282A98E77EB6F24CA8`. The release commit
+`0553d50c83f3862d5100518110f83ff7f7fe3e49` pins `deps/sljit` as mode
+`160000` at `23d64b71b8f5fa51d774a01459770f7e1b68d371`. All 786 PCRE2 and
+100 SLJIT archive files matched their respective trees. Keep PCRE2
+`LICENCE.md` and SLJIT `LICENSE`. This PCRE2 release has no `COPYING`.
+
+The preliminary Linux builds verified cold and warm acquisition, the
+four-source SDK, C psycopg, TLS, pruned native libraries and both SBOMs.
+The production and staging targets produced the same preliminary manifest
+`63f52f7ff3632a65eafc302ee6dcc83ac9c41817350b44d8205e4420ff8cc28c`
+and config `7cbe98b49d898679ead307cb5f1574f0b3b83b7397d031a3a3017b8a345d9c97`.
+Each shared-policy Trivy scan exited 1 with exactly `dpkg`, `libc6` and
+`libc-bin`. Local replay bound to that config confirmed those three findings.
+The existing image-specific policy left zero findings in this preliminary replay.
+
+### December 27 Bookworm review
+
+The later VPS production and staging builds for the UTC correction shared
+manifest `cd3c1f492c7c8e618c2443aefcbb64306a2732cd2c9f945c5e6e619fe7a4cde0`
+and config `5e4f5b0ab85dcf9201683db0c75b68d2384e10ba2c440120eede5a43bf9dfbf4`.
+Both strict shared-policy scans exited 1. Preserve the subsequent
+`utc-scan` assertion failure alongside the reports. The separate
+`utc-policy` check confirmed three HIGH findings on each target, dpkg
+source absence and the glibc package, architecture and locale checks.
+These results predate the extension. Requalify each final image, its
+strict report and its private policy copy. Run the native controls with
+Trivy 0.74.0 and 0.76.2. Keep the shared policy disabled.
+
+Repeat qualification against the renewed catalog before accepting either
+build. Verify the loaded `libpcre2-8.so.0.17.0`, SONAME `libpcre2-8.so.0`,
+digest, licenses, Unicode/JIT, grep and libselinux as the final runtime user.
+Hold affected builds if a revert restores 10.49 or a stale catalog. Check
+weekly and reassess new advisories, provenance, recipe or toolchain changes
+immediately. Publication and current-head CI require separate evidence.
+
+The renewed source deadline is **2027-01-31 UTC inclusive**. The four-day
+forecast first warns on January 28 and the current check rejects on
+February 1. For [#2541](https://github.com/Katsiarynakavaleuskaya/PulsePlate/pull/2541)
+the owner extended only the two existing Bookworm exceptions by one
+calendar month. The [shared Trivy policy](trivy/ignore-policy.rego)
+moves from January 15 to **February 15, 2027 inclusive** for review and
+expiry. The [dpkg rule](docs/security/CVE-2026-91094-dpkg.md) stops
+at 00:00 UTC on February 16, when an unchanged policy requires `HOLD`.
+The [glibc rule](docs/security/CVE-2026-146838-glibc.md) stops at
+00:00 UTC on February 22. Review weekly and retire each rule immediately
+on a supported fix, corrected advisory or changed exposure.
+
+Keep Prometheus and Alertmanager continuous across successive 720-hour
+reporting intervals advancing every 30 days. Preserve the persistent volume,
+45-day TSDB retention, scrapes, daily checkpoints, alerting and health checks.
+Staging keeps its daily rolling window. Production requires a separate
+[human-authored T0](docs/deploy/OPERATIONAL_SIGNALS.md#human-authored-t0).
+Gaps remain `HOLD`. This review neither activates services nor establishes
+operational continuity.
+
 ## December 2 source review
 
 On 2026-12-02 the security owner reacquired all ten catalog inputs from their
@@ -39,9 +117,9 @@ The complete current pins and digests live in
 `scripts/ci/docker_source_artifacts.json`. For each reviewed input, a new
 advisory, change to source identity, bytes, upstream signer, recipe or
 toolchain triggers immediate reassessment. Check those triggers weekly.
-The next complete month-end review is due **December 31 UTC inclusive**.
-Nightly first flags the source forecast on December 28 and rejects the current
-source on January 1. A separate suppression deadline can warn earlier.
+The December 2 review set **December 31 UTC inclusive** as its deadline.
+For that catalog Nightly first warns on December 28 and rejects on January 1.
+A separate suppression deadline can warn earlier.
 
 Preserve the October 21/30 and November 30 historical deadlines, original
 generation date, seventeen original source obligations and historical publisher
@@ -346,10 +424,15 @@ a version label cannot replace source/native proof or published-image repeat.
 Use the existing `Dockerfile` target `psycopg-sdk` for the exact supported
 Linux amd64 CPython family. Local backend bootstrap uses `make dc-up`, then
 `make dc-shell`, then `make devcontainer-bootstrap` inside the container.
-`make venv`, `make venv-sync` and `source scripts/dev_shell.sh` consume its exact
-SDK and verified runtime/dev wheelhouse offline. Native macOS fresh bootstrap
-is unsupported and fails before host venv changes; existing host venvs are
-preserved. Both the tooling and root development images supply readable
+`make venv` and `source scripts/dev_shell.sh` use the matching SDK and the
+verified runtime, test and development wheels offline. Rebuild the development
+SDK and image when these locks change. The shell checks the test lock's
+`pgvector` pin before activating an existing environment. `make venv-sync`
+uses the matching SDK and fetches fresh locked artifacts from the configured
+private proxy. Before long checks in a new or synchronized VPS clone,
+[prepare the pinned Prometheus commit](docs/dev/REMOTE_DEVELOPMENT.md#agentoperator-quick-path)
+with `make prepare-prometheus-control`. Native macOS fresh bootstrap is
+unsupported and fails before changing the host environment. Both the tooling and root development images supply readable
 artifacts, and named volumes isolate their venvs from the host checkout.
 The shared Python setup action chooses its matching
 immutable guest, exports the genuine wheel/native SDK and passes
@@ -544,12 +627,13 @@ not download sources, scan images, edit dates or supply suppression/merge
 approval. Scheduled runs and notifications are best-effort; no warning does not
 prove the material remains current.
 
-The [December 2 source review](#december-2-source-review) records the ten
-current inputs and their month-end cutoff. The separate libzstd1 rule for
-CVE-2026-124851 has a December 26 review and expiry. With this policy its first
-forecast finding falls on December 23. Check the current policy when responding
-to an alert. The offline checks apply review and hard-expiry deadlines
-independently. Only the exact canonical never-ignore policy is expiry-free.
+The [December 27 source review](#december-27-source-review) records the
+ten decisions and renewed source cutoff. Preserve the
+[December 2 review](#december-2-source-review) and the historical libzstd1
+CVE-2026-124851 forecast of December 23 for its December 26 deadline.
+Check the [active policy](trivy/ignore-policy.rego) when responding to an alert.
+The offline checks apply review and hard-expiry deadlines independently.
+Only the exact canonical never-ignore policy is expiry-free.
 See the [source-review obligation](docs/roadmap/BACKLOG_LEDGER.md#ledger-p1-python-stabilization-source-review)
 and [libzstd owner](docs/security/CVE-2026-124851-libzstd.md).
 
@@ -1361,7 +1445,7 @@ sed -n '1,200p' app/models/__init__.py 2>/dev/null || true
 **D. Who imports models at startup:**
 
 ```bash
-rg -n "import app\.models|from app\.models import|import models" app legacy_app.py app/main.py core -S
+rg -n "import app\.models|from app\.models import|import models" app app/main.py core -S
 ```
 
 **Fix pattern:**
@@ -1450,8 +1534,8 @@ configuration, while the canonical signed plan-export security gate has a separa
 and still-active meaning.
 
 ```bash
-git grep -nE "PRIVATE_EXPORTS_ENABLED|VIP_ENABLED|TESTING|DEBUG" -- app legacy_app.py core tests
-git grep -nE -w "FEATURE_EXPORTS|EXPORTS_ENABLED" -- app legacy_app.py core
+git grep -nE "PRIVATE_EXPORTS_ENABLED|VIP_ENABLED|TESTING|DEBUG" -- app core tests
+git grep -nE -w "FEATURE_EXPORTS|EXPORTS_ENABLED" -- app core
 ```
 
 - For the retired whole-symbol audit, no output with exit status 1 is expected
@@ -1506,7 +1590,7 @@ python -c "import app.services.recipe_store as rs; print(hasattr(rs,'_con'), rs.
 
 ```bash
 git grep -nE "include_router\(.*vip|VIP|vip_router" app
-git grep -nE "VIP_ENABLED|VIP_MODULE_ENABLED|FEATURE_VIP" app core legacy_app.py
+git grep -nE "VIP_ENABLED|VIP_MODULE_ENABLED|FEATURE_VIP" app core
 ```
 
 ### 2.8 Docker build (COPY app.py not found / entrypoint drift)
@@ -1514,7 +1598,7 @@ git grep -nE "VIP_ENABLED|VIP_MODULE_ENABLED|FEATURE_VIP" app core legacy_app.py
 **Problem:** Dockerfile copies `app.py` but file was renamed/moved.
 
 ```bash
-rg -n "COPY .*app\.py|COPY .*legacy_app\.py" Dockerfile
+rg -n "COPY .*main\.py|COPY .*legacy_app\.py" Dockerfile
 rg -n "uvicorn\s+app(:|\.main:app)|legacy_app" Dockerfile Makefile docker-compose.yaml -S
 ```
 
@@ -1581,7 +1665,7 @@ See section 2 (PR #403 Specific Checks) above for detailed grep commands.
 git grep -nE "PRIVATE_EXPORTS_ENABLED|VIP_ENABLED|TESTING|DEBUG"
 ```
 
-Set test environment values before importing `legacy_app`. Confirm that the
+Set test environment values before importing `app.main`. Confirm that the
 canonical API-key dependency protects both registered export families: plan
 signing/weekly CSV/PDF and shoplist JSON/CSV/PDF. Use
 `PRIVATE_EXPORTS_ENABLED` only to diagnose the additional signed-token check on
@@ -1733,9 +1817,11 @@ H native controls. A separately bounded final session rebinds source/material/
 inputs and reserves copy, post-native and cleanup before registry login; it
 rereads again before the single copy. Immutable pullback and credential cleanup
 precede full post-copy native. Existing-tag reuse still runs the fresh pre-copy
-proof. Preserve any actual copy and later failure; do not roll back a tag or
-renew a deadline to hide it. The workflow owns the 240-minute job and 10440-second
-helper ledger; see the Alertmanager security owner for non-overlapping phases.
+proof. Preserve any actual copy and later failure. Never roll back a tag or
+renew a deadline to hide it. The workflow reserves a full input read at
+preparation, at rebind, on entry to publication and immediately before copying.
+Use the [publisher budget](docs/security/CVE-2026-84445-alertmanager.md)
+to reconcile phase times against the original monotonic deadline.
 
 Current source implementation is not current qualification. Keep historical
 accepted bytes and failed runs separate. The initial/first-main candidate uses

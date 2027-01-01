@@ -4,34 +4,48 @@ from __future__ import annotations
 
 import json
 from datetime import date, datetime, timedelta, timezone
+from hashlib import sha256
 from pathlib import Path
-from typing import Any
+from typing import Any, ContextManager, Protocol
+from uuid import uuid4
 
 import pytest
 from pydantic import ValidationError
-from sqlalchemy import delete, func, select
+from sqlalchemy import delete, event, func, insert, select
 from sqlalchemy.orm import Session
 
 from app.models import NutritionEvent
+from app.schemas.account_profile import ConfirmRequest, PreviewRequest, RestrictRequest
 from app.schemas.user_coaching_state import (
+    AccountPlanningGoal,
     AdherenceSnapshot,
     CoachingGoalAuthoritySnapshotV1,
     NoInterventionReason,
+    PlanningUnavailable,
     PromptSafeGoalAuthorityContext,
     RecentBehaviorSnapshot,
     UserCoachingStateV1,
 )
+from app.security import account_session as auth
+from app.services import account_profile as profiles
 from app.services import coaching_state_builder as builder_module
+from app.services.apple_sign_in import AppleClient, InvalidLogin
 from app.services.coaching_state_builder import (
     RECENT_EVENT_SCAN_LIMIT,
+    build_account_planning_context,
     build_user_coaching_state,
     to_prompt_safe_context,
 )
+from core import db
 from core.bayes.adherence_model import AdherenceState
 from core.bayes.adherence_service import DEFAULT_ANALYZER_KEY
-from core.models import AnalyzerStateModel, User
+from core.models import AccountProfileGoal, AnalyzerStateModel, User
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
+
+
+class _Database(Protocol):
+    def session_scope(self) -> ContextManager[Session]: ...
 
 
 class _OpaqueRefStringSubclass(str):
@@ -153,7 +167,7 @@ def test_builder_metric_helpers_fail_closed_on_malformed_values() -> None:
 
 
 def test_builder_returns_default_state_without_creating_analyzer_row(
-    configure_sqlite_database: Any,
+    configure_sqlite_database: _Database,
 ) -> None:
     user_id = 91_001
     with configure_sqlite_database.session_scope() as session:
@@ -199,7 +213,7 @@ def test_builder_returns_default_state_without_creating_analyzer_row(
 
 
 def test_builder_reads_existing_adherence_state_without_mutating_it(
-    configure_sqlite_database: Any,
+    configure_sqlite_database: _Database,
 ) -> None:
     user_id = 91_002
     with configure_sqlite_database.session_scope() as session:
@@ -237,7 +251,7 @@ def test_builder_reads_existing_adherence_state_without_mutating_it(
 
 
 def test_builder_rejects_unsupported_analyzer_key_and_degrades_invalid_state(
-    configure_sqlite_database: Any,
+    configure_sqlite_database: _Database,
 ) -> None:
     unsupported_user_id = 91_003
     invalid_user_id = 91_004
@@ -283,17 +297,19 @@ def test_builder_rejects_unsupported_analyzer_key_and_degrades_invalid_state(
         {"alpha": 2.0, "beta": 2.0, "n": True},
         {"alpha": 2.0, "beta": 2.0, "n": 1.9},
         {"alpha": True, "beta": 2.0, "n": 1.9},
+        pytest.param([("alpha", 2.0), ("beta", 2.0), ("n", 4)], id="list-of-pairs"),
     ],
 )
 def test_builder_degrades_malformed_analyzer_payloads(
-    configure_sqlite_database: Any,
-    payload: dict[str, object],
+    configure_sqlite_database: _Database,
+    payload: dict[str, object] | list[tuple[str, object]],
 ) -> None:
     user_id = 91_012
     with configure_sqlite_database.session_scope() as session:
         _reset_subjects(session, user_id)
-        session.add(
-            AnalyzerStateModel(
+        # Core INSERT bypasses MutableDict coercion to exercise a malformed stored JSON value.
+        session.execute(
+            insert(AnalyzerStateModel).values(
                 user_id=user_id,
                 analyzer_key=DEFAULT_ANALYZER_KEY,
                 state_schema_version=1,
@@ -313,7 +329,7 @@ def test_builder_degrades_malformed_analyzer_payloads(
 
 
 def test_builder_aggregates_bounded_events_without_raw_text_or_cross_user_leakage(
-    configure_sqlite_database: Any,
+    configure_sqlite_database: _Database,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     user_id = 91_005
@@ -435,7 +451,7 @@ def test_builder_aggregates_bounded_events_without_raw_text_or_cross_user_leakag
 
 
 def test_event_scan_is_capped_and_stable(
-    configure_sqlite_database: Any,
+    configure_sqlite_database: _Database,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     user_id = 91_007
@@ -469,7 +485,7 @@ def test_event_scan_is_capped_and_stable(
 
 
 def test_event_scan_uses_id_desc_tiebreak_for_same_created_at(
-    configure_sqlite_database: Any,
+    configure_sqlite_database: _Database,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     user_id = 91_008
@@ -547,14 +563,14 @@ def test_prompt_safe_context_bucket_boundaries(
     assert context.adherence.confidence_bucket == expected_confidence_bucket
 
 
-def test_builder_rejects_invalid_user_id(configure_sqlite_database: Any) -> None:
+def test_builder_rejects_invalid_user_id(configure_sqlite_database: _Database) -> None:
     with configure_sqlite_database.session_scope() as session:
         with pytest.raises(ValueError, match="positive backend-derived subject id"):
             build_user_coaching_state(user_id=0, session=session)
 
 
 def test_day_closed_missing_or_nonnumeric_score_is_not_slip_like(
-    configure_sqlite_database: Any,
+    configure_sqlite_database: _Database,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     user_id = 91_010
@@ -1102,3 +1118,343 @@ def test_service_only_files_do_not_wire_public_runtime_or_write_paths() -> None:
         "session.flush(",
     ):
         assert forbidden not in target_text
+
+
+_PLANNING_GOAL = {"code": "meal_planning", "starts_on": "2020-01-01", "ends_before": "2099-01-01"}
+_PLANNING_PROFILE = {
+    "sex": "female",
+    "age": 39,
+    "age_observed_on": "2020-01-01",
+    "height_cm": 166.5,
+    "weight_kg": 81.9,
+    "units": "metric",
+    "activity": "moderate",
+    "goal": "maintain",
+}
+
+
+def _session_for(subject: str) -> str:
+    client = AppleClient("test-team", "native.test", uuid4().hex)
+    attempt = auth.consume(client, auth.start(client).state)
+    return auth.issue(sha256(subject.encode()).hexdigest(), attempt).access_token
+
+
+@pytest.fixture
+def planning_owner(monkeypatch: pytest.MonkeyPatch, isolated_sqlite_database: Path) -> str:
+    monkeypatch.setenv("FEATURE_ACCOUNT_APPLE_SIGN_IN", "true")
+    monkeypatch.setenv("ACCOUNT_LEGACY_WORKERS_DRAINED", "true")
+    monkeypatch.setenv("FEATURE_ACCOUNT_PROFILE", "true")
+    return _session_for("planning-owner")
+
+
+def _review(token: str, revision: int, **changes: object) -> ConfirmRequest:
+    request = PreviewRequest.model_validate({"base_revision": revision, **changes})
+    proposal = profiles.preview(token, request)
+    return ConfirmRequest(preview_ref=proposal.preview_ref, operation_id=uuid4().hex)
+
+
+def _grant_goal(token: str) -> ConfirmRequest:
+    request = _review(
+        token, 0, profile=_PLANNING_PROFILE, new_goal=_PLANNING_GOAL, grant="planning_prompts"
+    )
+    profiles.confirm(token, request)
+    return request
+
+
+def test_account_planning_reads_only_current_owner_and_never_joins_history(
+    planning_owner: str,
+) -> None:
+    token = planning_owner
+    other_session = _session_for("planning-owner")
+    other_account = _session_for("another-owner")
+    principal = auth.authenticated(token)
+    proposal = _review(token, 0, profile=_PLANNING_PROFILE)
+    assert build_account_planning_context(token=other_session) == PlanningUnavailable(
+        reason="no_goal"
+    )
+    profiles.confirm(token, proposal)
+    assert build_account_planning_context(token=token) == PlanningUnavailable(reason="no_goal")
+    profiles.confirm(token, _review(token, 1, new_goal=_PLANNING_GOAL))
+    denied = build_account_planning_context(token=other_session)
+    assert denied.model_dump() == {"reason": "no_permission"}
+    accepted = profiles.confirm(token, _review(token, 2, grant="planning_prompts"))
+    assert accepted.current.coaching and accepted.current.coaching.permission
+    statements: list[str] = []
+
+    def observe(
+        conn: Any, cursor: Any, statement: str, parameters: Any, context: Any, executemany: bool
+    ) -> None:
+        statements.append(statement.lower())
+
+    with db.get_session_factory()() as session:
+        bind = session.get_bind()
+        event.listen(bind, "before_cursor_execute", observe)
+        try:
+            context = build_account_planning_context(token=other_session)
+        finally:
+            event.remove(bind, "before_cursor_execute", observe)
+        legacy = build_user_coaching_state(user_id=principal.user_id, session=session)
+        assert not legacy.goal.has_active_authority
+    sql = " ".join(statements)
+    assert "account_profile_goals" in sql
+    for table in (NutritionEvent.__tablename__, AnalyzerStateModel.__tablename__):
+        assert table not in sql
+    assert isinstance(context, AccountPlanningGoal)
+    assert context.revision == 3
+    assert context.goal.has_active_authority
+    assert context.goal.goal_version_ref == accepted.current.coaching.version_ref
+    assert context.permission_ref == accepted.current.coaching.permission.permission_ref
+    assert context.notice_version == profiles.NOTICE_VERSION
+    assert context.purpose == "planning_prompts"
+    assert context.code == "meal_planning"
+    assert context.starts_on == date(2020, 1, 1) and context.ends_before == date(2099, 1, 1)
+    payload = context.model_dump_json()
+    for private in (principal.account_ref, token, other_session, "height_cm", "weight_kg", "age"):
+        assert private not in payload
+    assert build_account_planning_context(token=other_account) == PlanningUnavailable(
+        reason="no_goal"
+    )
+    _grant_goal(other_account)
+    other = build_account_planning_context(token=other_account)
+    assert isinstance(other, AccountPlanningGoal)
+    assert other.goal.goal_ref != context.goal.goal_ref
+    assert other.permission_ref != context.permission_ref
+    auth.logout(token)
+    with pytest.raises(InvalidLogin):
+        build_account_planning_context(token=token)
+    assert build_account_planning_context(token=other_session) == context
+
+
+def test_account_planning_rechecks_permission_revision_and_replacement(
+    planning_owner: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    token = planning_owner
+    receipt = _grant_goal(token)
+    initial = build_account_planning_context(token=token)
+    assert isinstance(initial, AccountPlanningGoal)
+    with monkeypatch.context() as changed:
+        changed.setattr(profiles, "NOTICE_VERSION", "planning-v2")
+        assert build_account_planning_context(token=token).model_dump() == {
+            "reason": "no_permission"
+        }
+    with monkeypatch.context() as disabled:
+        disabled.setenv("FEATURE_ACCOUNT_PROFILE", "false")
+        assert build_account_planning_context(token=token).model_dump() == {"reason": "disabled"}
+    assert initial.goal.goal_version_ref
+    profiles.restrict(
+        token,
+        RestrictRequest(
+            base_revision=1,
+            action="revoke_permission",
+            goal_version_ref=initial.goal.goal_version_ref,
+            permission_ref=initial.permission_ref,
+        ),
+    )
+    assert profiles.confirm(token, receipt).current.revision == 2
+    assert build_account_planning_context(token=token).model_dump() == {"reason": "no_permission"}
+    profiles.confirm(token, _review(token, 2, grant="planning_prompts"))
+    profiles.confirm(token, _review(token, 3, new_goal=_PLANNING_GOAL))
+    assert build_account_planning_context(token=token).model_dump() == {"reason": "no_permission"}
+    profiles.confirm(token, _review(token, 4, grant="planning_prompts"))
+    current = build_account_planning_context(token=token)
+    assert isinstance(current, AccountPlanningGoal)
+    assert current.goal.goal_ref == initial.goal.goal_ref
+    assert current.goal.goal_version_ref != initial.goal.goal_version_ref
+    assert current.permission_ref != initial.permission_ref
+    profiles.confirm(token, _review(token, 5, profile={"goal": "loss"}))
+    assert build_account_planning_context(token=token).model_dump() == {"reason": "paused"}
+    profiles.confirm(token, _review(token, 6, resume=True))
+    resumed = build_account_planning_context(token=token)
+    assert isinstance(resumed, AccountPlanningGoal)
+    assert resumed.revision == 7
+    assert resumed.goal.goal_version_ref
+    profiles.restrict(
+        token,
+        RestrictRequest(
+            base_revision=7, action="withdraw", goal_version_ref=resumed.goal.goal_version_ref
+        ),
+    )
+    assert build_account_planning_context(token=token).model_dump() == {"reason": "withdrawn"}
+
+
+def test_account_planning_uses_utc_days_and_denies_inconsistent_storage(
+    planning_owner: str,
+) -> None:
+    token = planning_owner
+    _grant_goal(token)
+    today = datetime.now(timezone.utc).date()
+    factory = db.get_session_factory()
+    with factory.begin() as session:
+        row = session.scalars(select(AccountProfileGoal)).one()
+        row.starts_on = today
+    active = build_account_planning_context(token=token)
+    assert isinstance(active, AccountPlanningGoal)
+    with pytest.raises(ValidationError):
+        AccountPlanningGoal.model_validate(
+            {**active.model_dump(), "goal": CoachingGoalAuthoritySnapshotV1()}
+        )
+    with factory.begin() as session:
+        row = session.scalars(select(AccountProfileGoal)).one()
+        row.starts_on = today - timedelta(days=1)
+        row.ends_before = today
+    assert build_account_planning_context(token=token).model_dump() == {"reason": "outside_period"}
+    with factory.begin() as session:
+        row = session.scalars(select(AccountProfileGoal)).one()
+        row.ends_before = today + timedelta(days=10)
+        row.granted_at = None
+    with pytest.raises(auth.AccountUnavailable):
+        build_account_planning_context(token=token)
+    with factory.begin() as session:
+        row = session.scalars(select(AccountProfileGoal)).one()
+        row.granted_at = row.confirmed_at
+        row.goal_ref = "malformed goal"
+    with pytest.raises(auth.AccountUnavailable):
+        build_account_planning_context(token=token)
+
+
+def test_daily_projection_reads_completed_dates_and_recomputes_without_prompt_changes(
+    configure_sqlite_database: _Database, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    now = datetime(2026, 3, 15, 8, tzinfo=timezone.utc)
+    monkeypatch.setattr(builder_module, "_now_utc", lambda: now)
+    uid = 92_041
+
+    def closing(owner: int, age: int, label: str) -> NutritionEvent:
+        at = now - timedelta(days=age)
+        return _event(
+            user_id=owner,
+            day=at.date(),
+            event_type="day_closed",
+            created_at=at,
+            client_event_id=label,
+            payload={"applied": True, "adherence_score": 1.0},
+        )
+
+    with configure_sqlite_database.session_scope() as session:
+        _reset_subjects(session, uid, uid + 1)
+        session.add_all(
+            [closing(uid + 1, 2, "other"), closing(uid, 0, "today"), closing(uid, 8, "old")]
+        )
+        for index in range(RECENT_EVENT_SCAN_LIMIT + 1):
+            session.add(
+                _event(
+                    user_id=uid,
+                    day=now.date(),
+                    event_type="meal_logged",
+                    created_at=now,
+                    client_event_id=f"meal-{index}",
+                )
+            )
+
+    with configure_sqlite_database.session_scope() as session:
+        original = build_user_coaching_state(uid, session)
+        assert original.daily_adherence is not None
+        assert original.daily_adherence.observed_days == 0
+        prior = closing(uid, 7, "prior")
+        session.add(prior)
+        session.flush()
+        state = build_user_coaching_state(uid, session)
+        assert state.daily_adherence is not None
+        assert state.daily_adherence.incomplete_probability == pytest.approx(1 / 3)
+        assert state.daily_adherence.mean_gap == 0.0
+        assert state.daily_adherence.mean_incomplete_gap is None
+        assert state.recent_behavior.events_capped
+        assert state.next_recommended_scenario is None
+        assert to_prompt_safe_context(state) == to_prompt_safe_context(original)
+        prior.payload = {"applied": True, "adherence_score": 0.7}
+        session.flush()
+        corrected = build_user_coaching_state(uid, session)
+        assert corrected.daily_adherence is not None
+        assert corrected.daily_adherence.incomplete_probability == pytest.approx(2 / 3)
+        assert corrected.daily_adherence.mean_gap == pytest.approx(0.3)
+        assert corrected.daily_adherence.mean_incomplete_gap == pytest.approx(0.3)
+        session.delete(prior)
+        session.flush()
+        assert build_user_coaching_state(uid, session).daily_adherence == original.daily_adherence
+        assert _analyzer_count(session, uid) == 0
+
+        monkeypatch.setattr(builder_module, "RECENT_EVENT_SCAN_LIMIT", 1)
+        session.add_all([closing(uid, 1, "one"), closing(uid, 2, "two")])
+        session.flush()
+        capped = build_user_coaching_state(uid, session).daily_adherence
+        assert capped is not None and capped.status == "truncated"
+        assert capped.coverage is capped.incomplete_probability is None
+        assert capped.mean_gap is capped.mean_incomplete_gap is None
+
+
+@pytest.mark.parametrize("populated", [False, True], ids=["empty", "loaded"])
+def test_coaching_state_reads_one_validated_snapshot_in_two_queries(
+    configure_sqlite_database: _Database, populated: bool
+) -> None:
+    uid = 92_044
+    with configure_sqlite_database.session_scope() as session:
+        _reset_subjects(session, uid)
+        if populated:
+            _seed_adherence_state(session, user_id=uid, alpha=8.0, beta=2.0, n=8)
+            at = datetime.now(timezone.utc) - timedelta(days=1)
+            session.add(
+                _event(
+                    user_id=uid,
+                    day=at.date(),
+                    event_type="day_closed",
+                    created_at=at,
+                    client_event_id="report",
+                    payload={"applied": True, "adherence_score": 1.0},
+                )
+            )
+
+    statements: list[str] = []
+
+    def capture(connection: object, cursor: object, statement: str, *args: object) -> None:
+        statements.append(statement)
+
+    with configure_sqlite_database.session_scope() as session:
+        connection = session.connection()
+        event.listen(connection, "before_cursor_execute", capture)
+        try:
+            state = build_user_coaching_state(uid, session)
+        finally:
+            event.remove(connection, "before_cursor_execute", capture)
+
+    assert len(statements) == 2
+    assert "FROM analyzer_state" in statements[0] and "FROM nutrition_events" in statements[0]
+    assert state.daily_adherence is not None
+    assert state.daily_adherence.observed_days == int(populated)
+    assert sum("FROM analyzer_state" in sql for sql in statements) == 1
+    assert sum("FROM nutrition_events" in sql for sql in statements) == 2
+    assert state.adherence.risk_slip == pytest.approx(0.2 if populated else 0.5)
+    assert state.adherence.confidence == (0.85 if populated else 0.35)
+
+
+def test_same_daily_frequency_retains_distinct_gap_sizes_without_changing_actions(
+    configure_sqlite_database: _Database, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    now = datetime(2026, 4, 1, 8, tzinfo=timezone.utc)
+    monkeypatch.setattr(builder_module, "_now_utc", lambda: now)
+    with configure_sqlite_database.session_scope() as session:
+        _reset_subjects(session, 92_051, 92_052)
+        for uid, score in [(92_051, 0.99), (92_052, 0.2)]:
+            for age in range(1, 8):
+                at = now - timedelta(days=age)
+                session.add(
+                    _event(
+                        user_id=uid,
+                        day=at.date(),
+                        event_type="day_closed",
+                        created_at=at,
+                        client_event_id=f"close-{age}",
+                        payload={"applied": True, "adherence_score": score},
+                    )
+                )
+    with configure_sqlite_database.session_scope() as session:
+        small = build_user_coaching_state(92_051, session)
+        large = build_user_coaching_state(92_052, session)
+    for state, gap in [(small, 0.01), (large, 0.8)]:
+        estimate = state.daily_adherence
+        assert estimate is not None and estimate.observed_days == 7
+        assert estimate.incomplete_probability == pytest.approx(8 / 9)
+        assert estimate.mean_gap == pytest.approx(gap)
+        assert estimate.mean_incomplete_gap == pytest.approx(gap)
+        assert state.next_recommended_scenario is None
+    assert small.coaching_urgency == large.coaching_urgency
+    assert to_prompt_safe_context(small) == to_prompt_safe_context(large)

@@ -1,0 +1,11 @@
+[Unit]
+Description=Observe PulsePlate staging every minute (%i)
+ConditionPathExists=/etc/pulseplate-ops03/%i.configured
+
+[Timer]
+OnCalendar=*-*-* *:*:00 UTC
+AccuracySec=1s
+Unit=pulseplate-ops03@%i.service
+
+[Install]
+WantedBy=timers.target

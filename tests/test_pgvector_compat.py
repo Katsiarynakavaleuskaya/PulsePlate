@@ -18,6 +18,7 @@ import os
 import re
 import subprocess
 import sys
+import tempfile
 import time
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
@@ -248,7 +249,6 @@ def _normalize_timeout_partial_output(value: object) -> str:
 
 
 def _run_alembic(database_url: URL, *arguments: str) -> subprocess.CompletedProcess[str]:
-    env = _alembic_subprocess_env(database_url)
     is_check = arguments == ("check",)
     command = [
         sys.executable,
@@ -260,15 +260,18 @@ def _run_alembic(database_url: URL, *arguments: str) -> subprocess.CompletedProc
         *arguments,
     ]
     try:
-        completed = subprocess.run(
-            command,
-            cwd=REPO_ROOT,
-            env=env,
-            capture_output=True,
-            text=True,
-            timeout=180,
-            check=False,
-        )
+        # A numeric container UID may have no passwd entry. Imported libraries
+        # must resolve their own caches without reading the host's home directory.
+        with tempfile.TemporaryDirectory(prefix="pgvector-alembic-") as home:
+            completed = subprocess.run(
+                command,
+                cwd=REPO_ROOT,
+                env={**_alembic_subprocess_env(database_url), "HOME": home},
+                capture_output=True,
+                text=True,
+                timeout=180,
+                check=False,
+            )
     except subprocess.TimeoutExpired as exc:
         stdout = _redact_database_output(
             _normalize_timeout_partial_output(exc.stdout),
@@ -319,6 +322,21 @@ def _assert_exact_postfix_alembic_residual(connection: Connection) -> None:
     """Require the bounded raw, descriptor, and admitted comparison rails."""
 
     from core.db import load_canonical_orm_metadata
+
+    # The previous revision sets pg_catalog first in this transaction.
+    relations = connection.exec_driver_sql(
+        "SELECT n.nspname, c.relname FROM pg_catalog.pg_class AS c "
+        "JOIN pg_catalog.pg_namespace AS n ON n.oid = c.relnamespace "
+        "WHERE c.relname IN ('account_attempts', 'account_identities', "
+        "'account_owners', 'account_sessions') "
+        "AND c.relkind = 'r' ORDER BY c.relname"
+    ).all()
+    assert relations == [
+        ("public", "account_attempts"),
+        ("public", "account_identities"),
+        ("public", "account_owners"),
+        ("public", "account_sessions"),
+    ]
 
     report = evaluate_alembic_autogenerate_admission(
         connection,
@@ -1921,7 +1939,12 @@ def test_cd_exact_pgvector_image_proves_fresh_and_legacy_volume_contracts() -> N
     publish_job = workflow.split("\n  postgres-pgvector-publish:\n", maxsplit=1)[1].split(
         "\n  postgres-pgvector-reuse:\n", maxsplit=1
     )[0]
-    assert "sha256:5b81202040bbcfbf4fc29ee32c6e6a8c824c27c50aa41c80e62418c5c2ec3adc" in contract_job
+    assert "sha256:d173b5a67ef2cbdfec2233b8ae14aea552a6e040d38bf451de2fddca63fd6f78" in contract_job
+    assert "sha256:8a8f9cd3d48e605e303827396f885ed2ec31df61c68cceff52adee467a10ebcf" in contract_job
+    assert (
+        "sha256:5b81202040bbcfbf4fc29ee32c6e6a8c824c27c50aa41c80e62418c5c2ec3adc"
+        not in contract_job
+    )
     assert (
         "EXPECTED_PLATFORM_DIGEST: "
         "${{ needs.postgres-pgvector-contract.outputs.platform_manifest_digest }}" in publish_job
@@ -1946,6 +1969,14 @@ def test_cd_exact_pgvector_image_proves_fresh_and_legacy_volume_contracts() -> N
         "sha256:06c914735c70f82424a2a9b1e57790590a21d0fbfe250504ff79a1cca2559380" in publish_job
     )
     assert (
+        "ghcr.io/katsiarynakavaleuskaya/pulseplate:postgres-15.19-pgvector0.8.6-alpine3.23@"
+        "sha256:d4437ad4970b4099e4cb7d05b7fa625c7e6959949d1374f1f2d4bd4149ae5fa3" in publish_job
+    )
+    assert (
+        "ghcr.io/katsiarynakavaleuskaya/pulseplate:postgres-15.20-pgvector0.8.6-alpine3.23@"
+        "sha256:5b81202040bbcfbf4fc29ee32c6e6a8c824c27c50aa41c80e62418c5c2ec3adc" in publish_job
+    )
+    assert (
         'start_postgres "$prior_container_name" "$prior_volume_name" "$prior_image"' in publish_job
     )
     assert (
@@ -1958,10 +1989,12 @@ def test_cd_exact_pgvector_image_proves_fresh_and_legacy_volume_contracts() -> N
         'test "$prior_transitioned_vector" = "0.8.6"',
         'test "$prior_vector_distance" = "0"',
         'test "$prior_transitioned_postgres" = "postgres (PostgreSQL) 15.20"',
-        '"${prefix}-prior-postgres"',
-        '"${prefix}-prior-data"',
     ):
         assert required in publish_job
+    for source in ("prior", "last", "prior20"):
+        for resource in ("postgres", "data"):
+            # One transition call and one matching cleanup loop entry.
+            assert publish_job.count(f'"${{prefix}}-{source}-{resource}"') == 2
     # Executed OCI argv and all four scan subjects remain in the existing
     # test_pg_scan_loop_retains_later_available_subjects_and_rejects_aggregate owner.
     # The CD-only backend-hook mapping selects both pure contracts.
@@ -2044,6 +2077,7 @@ def test_pg_alembic_check_requires_clean_positive_output_and_warning_errors(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setenv("PYTHONWARNINGS", "ignore")
+    monkeypatch.setenv("HOME", "/host-home-must-not-be-used")
     database_url = _required_ci_pgvector_url(_ci_authority_environment())
     captured_command: list[str] = []
     captured_env: dict[str, str] = {}
@@ -2052,6 +2086,11 @@ def test_pg_alembic_check_requires_clean_positive_output_and_warning_errors(
         captured_command.extend(command)
         raw_env = kwargs["env"]
         assert isinstance(raw_env, dict)
+        home = Path(raw_env["HOME"])
+        assert home.is_absolute() and home.is_dir()
+        assert home.stat().st_mode & 0o077 == 0
+        assert str(home) != os.environ["HOME"]
+        (home / ".config").mkdir()
         captured_env.update({str(key): str(value) for key, value in raw_env.items()})
         return subprocess.CompletedProcess(command, 0, stdout=stdout, stderr="")
 
@@ -2070,6 +2109,7 @@ def test_pg_alembic_check_requires_clean_positive_output_and_warning_errors(
         str(REPO_ROOT / "alembic.ini"),
         "check",
     ]
+    assert not Path(captured_env.pop("HOME")).exists()
     assert captured_env == _alembic_subprocess_env(database_url)
     assert "PYTHONWARNINGS" not in captured_env
 
@@ -2188,6 +2228,7 @@ def test_pg_alembic_failure_diagnostics_redact_url_and_password(
 
     message = str(failure.value)
     assert captured_command[0] == sys.executable
+    assert not Path(captured_env.pop("HOME")).exists()
     assert captured_env == _alembic_subprocess_env(database_url)
     assert credentialed_url not in message
     assert "decoded@password" not in message
@@ -2732,7 +2773,7 @@ def test_resource_bounded_alembic_graph_upgrades_dedicated_postgres_then_is_noop
         heads = tuple(scripts.get_heads())
         assert len(heads) == 1
         assert heads[0]
-        assert heads[0] == "202608290001"
+        assert heads[0] == "202612190002"
         with target_engine.connect() as connection:
             assert _target_identity_matches_receipt(_database_identity(connection), receipt)
             _assert_exact_postfix_alembic_residual(connection)
@@ -2768,7 +2809,7 @@ def test_resource_bounded_alembic_graph_upgrades_dedicated_postgres_then_is_noop
         with target_engine.begin() as connection:
             connection.execute(text("SELECT set_config('app.current_user_id', '900001', true)"))
             connection.execute(
-                insert(UserKnowledge.__table__),
+                insert(cast(Table, UserKnowledge.__table__)),
                 {
                     "id": 900001,
                     "user_id": 900001,

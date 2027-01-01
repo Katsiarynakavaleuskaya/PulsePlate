@@ -23,6 +23,24 @@ If it is not recorded here — it does not exist.
 
 ## Open Items
 
+<a id="ledger-p1-caddy-frontend-source"></a>
+- [ ] CADDY-01 — Qualify authored frontend source changes before merge
+  - Owner: dev-operator / agent-coordinator
+  - Priority: P1
+  - Target PR: CADDY-01 infrastructure prerequisite for CAB-07D
+  - Status: Implementation under review. Owner dispatch, current-head gates and merged-main evidence remain pending.
+  - Reason: Authored source changes require their own native Caddy candidate. The publisher repair procedure requires a distinct controller and caller transition.
+  - Evidence: [source and publisher procedures](../../scripts/AGENTS.md#publisher-repair-designation), [Frontend CI](../../.github/workflows/frontend-ci.yml), [native admission tests](../../tests/test_caddy_deploy_provenance.py).
+  - DoD: Verify the authenticated material, current main and owner dispatch, reject stale or ambiguous evidence before import, preserve separate protected repairs and confirm the same candidate on the PR and its matching squash. Keep CAB-07D implementation and release approval separate.
+
+<a id="ledger-apple-locale-coverage"></a>
+- [ ] Complete Apple localization across the client, API, assistant and store materials (L02–L10).
+  - Owner: agent-coordinator with backend-engineer, frontend-engineer and app-store-release-agent.
+  - Priority: P1. Target PR: L02–L10 work packages, split by delivery scope. Status: open.
+  - Reason for deferral: L01 inventories local assets. Runtime changes, translations, store packaging and platform builds need separate owners and evidence. Prepare translations in parallel. Merge in order SEC-AUTH-01 [#2518](https://github.com/Katsiarynakavaleuskaya/PulsePlate/pull/2518) → AC-02A [#2519](https://github.com/Katsiarynakavaleuskaya/PulsePlate/pull/2519) → AC-02B → L01 and its successors.
+  - Links: [Offline inventory](../runbooks/IOS_APPSTORE_ASSETS_ROLLOUT.md#offline-apple-locale-inventory), [target locales](../../scripts/release/apple_locale_targets.json), [iOS roadmap](IOS_ROADMAP.md).
+  - DoD: L02–L04 preserve existing Spanish and API compatibility, cover all 12 locales in server messages, recommendations and assistant replies including safe fallbacks, and verify consent, access and quotas. L05–L07 align client preferences and requests, retain measurements and goals across language changes, and verify 24 iPhone/iPad scenarios with accessible localized copy. L08–L09 review 12 storefront localizations, 24 platform packages and 174 territory mappings, exclude unintended locales from export and verify the reviewer inventory. L10 establishes the Mac build in a separate PR and verifies the remaining 12 device scenarios independently of iOS acceptance. Require merged evidence for each package and separate owner authority for release.
+
 <a id="ledger-p1-virtualenv-activation-202611"></a>
 - [ ] Remediate the virtualenv Bash activation advisory in tooling profiles (DEP-SEC-VIRTUALENV-1)
   - Owner: security-auditor / agent-coordinator.
@@ -58,14 +76,16 @@ If it is not recorded here — it does not exist.
 - [ ] P1: Reassess governed Docker sources and land the reviewed build inputs
   - Owner: agent-coordinator / security-auditor
   - Priority: P1
-  - Target PR: [#2491](https://github.com/Katsiarynakavaleuskaya/PulsePlate/pull/2491) for the December 2 review.
-  - Status: OPEN pending native qualification, current-head gates and merged-main evidence. The December 2 review reacquired all ten existing archives and compared each to current upstream evidence. It selects SQLite 3.54.1, signed zlib 1.4, signed ncurses 6.6-20261121 and signed OpenSSL 3.5.10; it retains the six individually reviewed libuuid, PCRE2, SLJIT, libpq and Alertmanager source/UI inputs.
+  - Target PR: [#2541](https://github.com/Katsiarynakavaleuskaya/PulsePlate/pull/2541) DEP-SOURCE-01 on `codex/dep-source-01-december-native-review` for December 27. Preserve [#2491](https://github.com/Katsiarynakavaleuskaya/PulsePlate/pull/2491) for the December 2 review.
+  - Status: OPEN. The [December 27 review](../../RUNBOOK_AGENT.md#december-27-source-review) selects PCRE2 10.50 and its exact SLJIT gitlink and retains the other eight archives. Preliminary Linux builds verified the SDK and both images. Each shared-policy scan exited 1 with the same three reviewed findings. Local replay under the existing config-bound policy left zero. Repeat qualification on the renewed catalog. Independent controller and caller designation, current-head gates and merged-main evidence remain required. No protected operation is approved by this entry.
+  - December 27 extension: The owner authorized one calendar month for the [dpkg](../security/CVE-2026-91094-dpkg.md) and [glibc](../security/CVE-2026-146838-glibc.md) exceptions in this PR only. Signed Bookworm candidates matched the affected versions. Preserve both strict scan exits of 1 and the subsequent assertion failure in the [Bookworm review](../../RUNBOOK_AGENT.md#december-27-bookworm-review). Repeat native qualification for both targets and scanner versions. Security and DevOps review weekly and retire each rule immediately on a supported fix, corrected advisory or changed exposure.
+  - December 2 history: The reviewers reacquired all ten archives and compared each to upstream evidence. They selected SQLite 3.54.1, signed zlib 1.4, signed ncurses 6.6-20261121 and signed OpenSSL 3.5.10. They retained the six individually reviewed libuuid, PCRE2, SLJIT, libpq and Alertmanager source/UI inputs.
   - PR #2513 qualification: T runs 47536098669/1 and 47589524794/1 succeeded and are both spent. The second T produced artifact 15961219281. Its P1 selection stopped on the stock v1.5.0 public executor-ref row at line 336. On December 6 the owner authorized one original compile for the genuinely changed, independently verified validator repair. Q with its package companion and B with two builds and four compiles retain their original single shared allowance. Q selects only the repaired source's own T artifact. No stage is retried automatically. Subsequent ordinary nominations run on their reviewed protected-main base. [December 5 source and budget](../security/MAIN_RECOVERY_1_CONTAINER_PUBLICATION.md#december-5-corrected-2513-generation) and [December 6 validator repair](../security/MAIN_RECOVERY_1_CONTAINER_PUBLICATION.md#december-6-2513-validator-repair).
   - Historical context: The October 30 extension preserved the original seventeen records. The October 31 review selected the subsequent ten-row inventory and November 30 cutoff. Keep both boundaries and the original October 21 obligation as history.
-  - DoD: Prove native SDK/image compatibility and applicable scans on the revised material, preserve original historical publisher evidence, and observe the actual main-only Nightly run. Check triggers weekly and immediately reassess changed sources, findings, provenance, recipes or toolchains. Next full review December 31 UTC inclusive; the source forecast first warns December 28 and the source current check rejects January 1. The separate libzstd review remains December 26.
+  - DoD: Prove native SDK/image compatibility and applicable scans on the revised material, preserve original historical publisher evidence, and observe the actual main-only Nightly run. Check triggers weekly and immediately reassess changed sources, findings, provenance, recipes or toolchains. The renewed source cutoff is January 31, 2027 UTC inclusive, with first warning January 28 and rejection February 1. The shared Trivy review and expiry move from January 15 to February 15 inclusive. The dpkg cutoff and unchanged-policy HOLD move from January 16 to February 16 at 00:00 UTC. Preserve the previous December 31 cutoff, December 28 warning, January 1 rejection and historical December 26 libzstd review.
   - Reason for continued tracking: Source qualification and observed production/staging build, scan and publication are separate evidence. Existing historical evidence remains bound to its original material.
   - Links: [Per-source primary evidence, date policy and rollback](../../RUNBOOK_AGENT.md#december-2-source-review), [original Python stabilization owner](../security/PYTHON_STABILIZATION_2026_10.md).
-  - Rollback: A reviewed revert restores the old source revisions and expired cutoff. Hold affected builds until reviewed corrective inputs are available.
+  - Rollback: Reverting DEP-SOURCE-01 restores PCRE2 10.49, its old gitlink and the December 31 cutoff. Earlier reviews retain their original expiry dates. Hold affected builds until reviewed corrective inputs are available.
 
 <a id="ledger-p1-fastembed-pillow13-compat-retirement"></a>
 - [ ] P1: Retire the temporary FastEmbed Pillow 13 compatibility package
@@ -85,7 +105,8 @@ If it is not recorded here — it does not exist.
   - Target PR: [#2497](https://github.com/Katsiarynakavaleuskaya/PulsePlate/pull/2497), exact AM05 nine-site decision.
   - Status: OPEN; the October 24 direct owner decision includes these four existing annotations, manual reassessment by **2026-10-30** and hard remove-by **2026-10-31 inclusive**; November 1 rejects under the unchanged calendar guard. No automatic extension.
   - PR #2494 checkpoint reassessment (2026-11-01). Security-auditor / dev-operator retain four individually reviewed notifier/verifier warnings after the isolated reader and real startup controls. Reader timeouts are 10 and 30 seconds respectively. Review both deploy scripts’ four final digest bindings immediately and reassess on subsequent pin, caller, tool, timeout or control changes. Manual review by November 23, hard removal December 21 inclusive. Track final validation and retirement in the [six-site AM05 owner](../security/PYTHON_STABILIZATION_2026_10.md#november-1-reassessment-of-the-six-checkpoint-and-ops-sites).
-  - Scope: B404 at `scripts/verify_premium_alias_telemetry.py:16` and `scripts/ops/notify_premium_alias_checkpoint_failure.py:11`; B603 at their fixed-reader calls (`scripts/verify_premium_alias_telemetry.py:1011`, `scripts/ops/notify_premium_alias_checkpoint_failure.py:124`).
+  - [PR #2507](https://github.com/Katsiarynakavaleuskaya/PulsePlate/pull/2507) reassessed the four checkpoint sites on December 19 without claiming timely completion of the November 23 review. The [AM05 decision](../security/PYTHON_STABILIZATION_2026_10.md#december-19-reassessment-of-the-six-am05-sites) requires review by January 4 and removal by January 21, 2027 inclusive. Verify all four deployment pins together. Retirement remains open.
+  - Scope: B404 at `scripts/verify_premium_alias_telemetry.py:16` and `scripts/ops/notify_premium_alias_checkpoint_failure.py:11`; B603 at their fixed-reader calls (`scripts/verify_premium_alias_telemetry.py:1072`, `scripts/ops/notify_premium_alias_checkpoint_failure.py:124`).
   - Reason: the canonical manifest reader requires a separate fixed `sys.executable` process with a trusted file-relative script, list arguments, no shell, PATH/LANG-only child environment, bounded timeout and validated finite output. No safer simple code fix was identified; changing the process API only to avoid a static warning would not improve security. The four rule-specific annotations retain all other scanner checks and do not change runtime behavior.
   - DoD: reassess each call and remove the annotations when a safe canonical alternative exists; otherwise obtain a separately reviewed, explicit decision before expiry. Preserve manifest binding, negative controls, exact deployment content pins, ordinary Bandit inventory and zero scanner errors. No global exclusion, allowlist or threshold change.
   - Rollback: revert the annotations and matching deployment pins together if the justification no longer holds; the original Bandit findings then block publication until corrected. No automatic renewal or production action.
@@ -174,6 +195,7 @@ If it is not recorded here — it does not exist.
   - Status: PR #2397 merged as `c2a229de2a0ebad9d99fa05dfe7b35475b10cd3b`; focused local post-merge sanity was recorded separately. Canonical current-main CI remains monitored by another owner and is not claimed green here; host activation and alert-delivery testing require their own observed evidence.
   - Subprocess reassessment: OPEN; Owner security-auditor / dev-operator; Priority P1; current fix candidate `codex/fix-main-ops-context-nosec-expiry` (PR number not yet allocated). PR-2477 remains introduction provenance, not authorization for renewal. The 2026-10-15 reassessment covers exactly B404 import at `scripts/ops/ops_context_report.py:11` and B603 fixed Git HEAD call at `:229`; evidence and finite alternatives: `docs/security/OPS_CONTEXT_GIT_SUBPROCESS_REASSESSMENT_20261015.md`. The native commit recognizer and bounded absolute-Git/fixed-argv/cwd/minimal-env/no-shell/five-second/SHA/sanitized-failure controls are retained; executable AST must remain identical. OS-managed /usr/bin:/bin, platform-managed symlink targets, native Git and the owning checkout remain trust assumptions, not executable-authenticity or arbitrary-host safety proof. Manual review-by 2026-10-20 is a separate checkpoint, not guard-enforced; hard remove-by 2026-10-21 is inclusive under the unchanged local-calendar guard (October 30 rejects). Post-fix gates and own current-head CI remain pending at this candidate cutoff. DoD: retain exact ordinary/unsuppressed native scanner inventory and deterministic process/env/error controls; remove or explicitly reassess both dispositions when native identity is retired, a reviewed smaller equivalent is established, controls/trust assumptions change, or new findings/failed controls invalidate this assessment. No automatic renewal, B101 exception, allowlist or global security-setting change is authorized. Rollback is a bounded revert restoring the expired guard failure, never a bypass; the parent OPS and operational follow-ups remain open.
   - PR #2494 OPS reassessment (2026-11-01). Security-auditor / dev-operator retain the individually reviewed import and fixed native commit-query warnings after stdio hardening and native Git controls. Review by November 23 or earlier on query, caller, executable, environment, timeout or control change. Hard removal December 21 inclusive. Prior missed dates remain historical. See the [six-site AM05 owner](../security/PYTHON_STABILIZATION_2026_10.md#november-1-reassessment-of-the-six-checkpoint-and-ops-sites) for removal, rollback and final validation.
+  - [PR #2507](https://github.com/Katsiarynakavaleuskaya/PulsePlate/pull/2507) reassessed the two native Git sites on December 19 without claiming timely completion of the November 23 review. Security-auditor and dev-operator own the [AM05 controls](../security/PYTHON_STABILIZATION_2026_10.md#december-19-reassessment-of-the-six-am05-sites), review by January 4 and removal by January 21, 2027 inclusive. Retirement remains open.
   - October 24 receiver decision (EN): the direct AM05 approval in [#2497](https://github.com/Katsiarynakavaleuskaya/PulsePlate/pull/2497) includes only these two OPS annotations within the exact nine-site inventory. Manual review is due October 30, hard remove-by October 31 inclusive, November 1 rejects. The earlier candidate and October 15 assessment above remain historical; no foreign branch/worktree action or other OPS work is transferred. Current evidence and unchanged-AST/pin proof belong to [the substantive owner](../security/PYTHON_STABILIZATION_2026_10.md#exact-nine-site-bandit-decision-am05).
   - Scope: One finite source-reference index, offline environment/service report, supplied local observations and exact static operator context delivery. Production managed default and self-hosted alternative remain distinct; conflicts and live unknowns never select resources.
   - Reason for deferral: OPS-02 DB lifecycle regression repair with a real-function reproducer and caller coverage, OPS-03 minimal host/DB/service observability with tested human alert delivery, and OPS-04 measured storage/FinOps preserving recovery requirements require their own admitted scope and any applicable host approval; offline repository evidence cannot authorize them.
@@ -191,6 +213,46 @@ If it is not recorded here — it does not exist.
   - Reason (EN): The current getter compares a password-masked engine URL with an unmasked configuration and lifecycle paths can expose an engine/factory mismatch or retire an async engine synchronously.
   - Links: `core/db.py`, `core/db_fallback.py`, `docs/deploy/OPERATIONAL_SIGNALS.md`.
   - DoD: Same fully parsed URL reuses an engine; candidate failure preserves the prior pair; supported new session acquisitions bind to the selected engine; replacement disposes owned sync or awaited async resources. Prove focused SQLite, native PostgreSQL and current-head PR gates without asserting closure of previously issued sessions.
+
+<a id="ledger-p1-pillow-137940-retirement"></a>
+- [ ] P1: Retire the private Pillow coordinate from #2523
+  - Owner: dependency security
+  - Priority: P1
+  - Target PR: Dedicated Pillow replacement after [#2523](https://github.com/Katsiarynakavaleuskaya/PulsePlate/pull/2523)
+  - Reason for deferral: The [temporary backport](../security/CVE-2026-137940-pillow-backport.md) requires a separately verified upstream replacement. Retire `pillow==13.0.0+pulseplate.1` on the first corrected upstream release or 2027-01-22 00:00 UTC, whichever comes first. On failure or expiry, hold affected installations and releases and retain negative evidence. Restoring the affected public pin would restore exposure.
+  - DoD: Reconcile all seven alerts. Update the governed inputs and regenerate all affected locks with `make requirements-locks` through the approved private proxy. Verify the replacement natively on every supported target and repeat the audits without suppressions.
+
+<a id="ledger-p1-alertmanager-selector-history"></a>
+- [ ] P1: Validate Alertmanager test selection before merge and in main history
+  - Owner: dev-operator / agent-coordinator
+  - Priority: P1
+  - Target PR: [#2527](https://github.com/Katsiarynakavaleuskaya/PulsePlate/pull/2527) (`codex/obs2a-am-history-2514`)
+  - Reason for deferral: The [#2514 squash](https://github.com/Katsiarynakavaleuskaya/PulsePlate/commit/f16b44822b0cfefd9f1163b3d68c6bee192f481d) changed mirrored CI test lists and retained the incumbent controller. The main reader rejected it at `AM_history_protected_repair_dispatch`. Required lint also omitted four protected paths that advisory CD could select.
+  - DoD: Verify the [bounded selector check](../../scripts/AGENTS.md#publisher-repair-designation) on #2514 and an independent change. Prove required lint selects every protected input in isolation. Reject retained-test removal, adjacent shell edits and changes between workflow versions. Verify both designated readers and the next main CD. [Manual staging](#ledger-p1-ops03a-staging-dispatch) still needs separate verification and operator authorization.
+
+<a id="ledger-p1-ops03a-staging-dispatch"></a>
+- [ ] P1: OPS-03A-STAGING-01 protected manual staging release
+  - Owner: dev-operator / agent-coordinator
+  - Priority: P1
+  - Target PR: [#2523](https://github.com/Katsiarynakavaleuskaya/PulsePlate/pull/2523) (`codex/ops03a-staging-dispatch`)
+  - Status: The 24 December #2523 staging attempt was consumed with two manual corrections. Retain the earlier backup, deployment and diagnostic results independently. A later release identity does not inherit the old OPS-03A diagnostic result. See [OPS-03](#ledger-p1-ops03-alert-delivery).
+  - Earlier scope: The owner approved emergency scope above 30 files in this PR for the staging dependency blocker. The [Pillow backport record](../security/CVE-2026-137940-pillow-backport.md) limits the v2 transition to `pillow==13.0.0+pulseplate.1` for CVE-2026-137940 (GHSA-rr9w-vmjp-9cg9). No waiver or deployment authorization follows.
+  - Dependency evidence, 2026-12-22: At 10:25 UTC all four isolated DevPi readbacks matched the qualified sizes and hashes. The shared index retained the original public wheel and excluded the private coordinate. Each Linux ABI passed 53 offline tests, including separate Apple Container verification for arm64. At 10:31:04 UTC one of 122 advisory records was an active match.
+  - RDEV lock and audit results: Runtime checkpoint `7b6d4e3d22edbb0effa08a5edb35d42769487aa1` preceded the six dependent profiles. Two independent runs reproduced all seven locks byte for byte with only the Pillow replacement. The [ten-lock audit](../security/CVE-2026-137940-pillow-backport.md#ten-lock-audit) retained seven upstream exits of 1 with separate backport proof and three direct exits of 0.
+  - RDEV runtime results: The isolated one-pin readback passed after the sibling import failure. The [offline runtime smoke](../security/CVE-2026-137940-pillow-backport.md#runtime-verification) confirmed the native digest, clean dependency check and chart-to-PDF path. The role guard passed. Focused results were 2,898 passed and 5 skipped.
+  - Separate Docker decision, 2026-12-22: The owner accepted temporary residual risk in #2523 solely for [CVE-2026-146838 in the two qualified Bookworm amd64 packages](../security/CVE-2026-146838-glibc.md). Preserve the [original failed scan](https://github.com/Katsiarynakavaleuskaya/PulsePlate/actions/runs/51089501790/job/157755512717). Both packages remain affected and the CP1255 and CP1258 conversion libraries remain installed. Retained-report conversion verified the scoped decision only.
+  - [es-toolkit security update](../security/PR_2523_ES_TOOLKIT.md) covers the single HIGH finding from the 23 December filesystem scan. The native solver selected 1.54.0 through the existing Recharts edge. Verify the Caddy build against the new lock. Keep the remaining DEPSEC-2 work separate.
+  - [Hosted lint](https://github.com/Katsiarynakavaleuskaya/PulsePlate/actions/runs/51218083101/job/158201724406) exhausted its 60-minute pre-commit step after frontend checks. Preserve every hook and the 40-minute native image budget. Allow 150 minutes for the complete step and 305 minutes overall, including five minutes of margin. Verify the protected readers again on the revised source.
+  - The [RubyZip remediation](../security/PR_2523_RUBYZIP.md) replaces the affected 3.7.0 pin with 3.9.0. Two independent lock replays, native advisory checks, offline IPA and Fastlane validation and the RDEV filesystem scan passed. Keep the published revision and its hosted scan distinct.
+  - [Bookworm PAM update](../security/CVE-2025-6020-pam.md) verified on RDEV. All four installed packages reached the fixed revision. The unfiltered scan fell from seven findings to three with no remaining PAM finding. The qualified report retained zero HIGH or CRITICAL findings. Hosted checks remain separate.
+  - RDEV glibc controls: The immutable-ID probe qualified the retained `358fed4c` image. Trivy 0.74.0 passed 122 historical, 28 dpkg and 74 glibc controls. Trivy 0.76.2 passed 225 controls. The selected `gtest37` run recorded 473 passes. Fresh build and hosted scan evidence remain separate.
+  - Security and DevOps review the Debian tracker and package availability weekly from 2026-12-29. Remove the glibc exception immediately on an applicable fix or changed exposure, with the original 2027-01-22 00:00 UTC stop extended to 2027-02-22 00:00 UTC under [#2541](#ledger-p1-python-stabilization-source-review). The earlier shared deadline still applies. On rollback restore strict glibc visibility and hold affected publication and deployment until verified remediation.
+  - Open checkpoints: Verify the complete hosted CD installation. Rebind the reviewed technical change, controller and both CI/CD callers to the final material. Preserve the #2507 producer and publication evidence. Current-head CI, review, merge and staging activation remain unconfirmed.
+  - Track [Pillow backport retirement](#ledger-p1-pillow-137940-retirement) separately from staging activation.
+  - Reason for deferral: The automatic release lock remains closed. Agent-initiated staging needs an authorized runner route, reviewed controller, verified host bundle and an approved release window.
+  - Links: [Runbook](../deploy/STAGING.md#protected-manual-staging), [published CD pair](https://github.com/Katsiarynakavaleuskaya/PulsePlate/actions/runs/50776573645), [checkpoint](../deploy/OPERATIONAL_SIGNALS.md#daily-checkpoint).
+  - Shared gate: Verify the [timed-out history read](https://github.com/Katsiarynakavaleuskaya/PulsePlate/actions/runs/50818498179/job/156835051232) and [repeated commit GET](https://github.com/Katsiarynakavaleuskaya/PulsePlate/actions/runs/50834520827/job/156890972244) against the next ordinary PR in both lint and CD. Keep the [original publication](https://github.com/Katsiarynakavaleuskaya/PulsePlate/actions/runs/50784186730) binding.
+  - DoD: Prove operator-only preflight and one actual deployment of the ordered pair, complete OPS-03A with healthy endpoints and database TLS, confirmed monitoring, preserved history and a new scheduled checkpoint after rebinding. Keep deployment, manual workflow validation and historical reports separate.
 
 <a id="ledger-p1-ops03a-staging-runtime-diagnostics"></a>
 - [x] P1: OPS-03A one-shot private staging runtime diagnostics
@@ -227,8 +289,8 @@ If it is not recorded here — it does not exist.
 - [ ] P1: OPS-03 host/DB/service observability with human alert delivery
   - Owner: dev-operator / agent-coordinator
   - Priority: P1
-  - Target PR: TBD dedicated OPS-03 continuation
-  - Status: Open; OPS-03A one-shot observation does not close this item.
+  - Target PR: OPS-03 (`codex/ops-03-staging-observability`)
+  - Status: In progress. Exercise the two controller regressions on isolated fixtures and the independent observer using the [installation procedure](../deploy/STAGING.md#staging-observer-installation). Host activation, verified delivery and the first ordinary backup/checkpoint cycle require separate evidence. OPS-03A remains a one-shot diagnostic.
   - Reason for deferral: Alerting, exporter/rule changes and a tested human delivery path are outside the OPS-03A read-only diagnostic scope.
   - Links: `docs/deploy/OPERATIONAL_SIGNALS.md`, [OPS-03A](#ledger-p1-ops03a-staging-runtime-diagnostics).
   - DoD: Admit a bounded monitored signal set and prove alert delivery to a human with current-head gates, owner-approved costs and rollback, without treating one diagnostic snapshot as ongoing coverage.
@@ -441,6 +503,8 @@ If it is not recorded here — it does not exist.
 - [ ] P1: Update OpenTelemetry Go modules in the monitoring images for CVE-2026-128085
   - Owner: Security and DevOps (@Katsiarynakavaleuskaya)
   - Priority: P1
+  - [Candidate evidence for #2507](../security/CVE-2026-128085-otel.md#candidate-evidence-for-pr-2507) binds both monitoring images to the same source. [Docker 29 checks](../security/CVE-2026-84445-alertmanager.md#docker-29-publication-checks) preserve the original manifest bytes and the native execution ID. Caddy qualification, merged publication, pullback and staging acceptance remain separate.
+  - 2026-12-19 progress in [#2507](https://github.com/Katsiarynakavaleuskaya/PulsePlate/pull/2507). The [source and lock review](../security/CVE-2026-128085-otel.md) records the three exact module graphs, five offline command walks and the rejected first resolution. Keep the item open through the native candidate, binary and publication checks.
   - Target PR: [#2507](https://github.com/Katsiarynakavaleuskaya/PulsePlate/pull/2507), alongside the rolling 30-day staging checkpoint, after [#2508](https://github.com/Katsiarynakavaleuskaya/PulsePlate/pull/2508) and verified main publications.
   - Reason for deferral: The owner kept #2508 scoped to the admitted HIGH/CRITICAL findings on 2026-12-17. This MEDIUM finding affects the independently qualified module graphs. Keep the finding visible without an ignore or an expiry extension.
   - Evidence: [Go advisory GO-2026-6974](https://pkg.go.dev/vuln/GO-2026-6974), [upstream remediation](https://github.com/open-telemetry/opentelemetry-go/security/advisories/GHSA-q7gw-24fr-5p69), [Alertmanager candidate](https://github.com/Katsiarynakavaleuskaya/PulsePlate/actions/runs/50038304182/job/154253578466) and [previous observation](../security/CVE-2026-84445-alertmanager.md). Trivy identified SDK and trace v1.45.0 in both Alertmanager commands. The retained Prometheus pair and rebuilt Caddy include affected v1.46.0 modules. Caddy also includes sdk/log v0.22.0.
@@ -450,6 +514,8 @@ If it is not recorded here — it does not exist.
 - [ ] P1: MAIN-RECOVERY-1 restore exact-main image and publication checks
   - Owner: @katsiaryna_kavaleuskaya (Dependency / CI security recovery)
   - Priority: P1
+  - In [#2507](https://github.com/Katsiarynakavaleuskaya/PulsePlate/pull/2507) the Nightly full-suite job defaults to 180 minutes. The [December 16](https://github.com/Katsiarynakavaleuskaya/PulsePlate/actions/runs/49698465904/job/153089542270), [December 18](https://github.com/Katsiarynakavaleuskaya/PulsePlate/actions/runs/50206541862/job/154840288719) and [December 19](https://github.com/Katsiarynakavaleuskaya/PulsePlate/actions/runs/50429319299/job/155598537652) runs reached the 90-minute job ceiling with 10, 15 and 14 successful shard exits respectively. The [December 20 run](https://github.com/Katsiarynakavaleuskaya/PulsePlate/actions/runs/50568397636/job/156034392722) on `8573a3f02` reached the same ceiling after 15 successful exits, before shard 16 and coverage completed. The [December 17 control](https://github.com/Katsiarynakavaleuskaya/PulsePlate/actions/runs/49956277342/job/153980132297) on `81500b69` finished in 76 minutes 52 seconds. Keep the existing 16 shards, four concurrent processes, 4,800-second shard and 1,200-second coverage phase limits. Check the actual schedule on merged material, native status and both coverage artifacts before reporting the outcome.
+  - 2026-12-19. [#2508](https://github.com/Katsiarynakavaleuskaya/PulsePlate/pull/2508) merged as `8573a3f02`. Backend, Prometheus and compiler pullback succeeded. The [PostgreSQL check](https://github.com/Katsiarynakavaleuskaya/PulsePlate/actions/runs/50478799121/job/155759365097) and [Alertmanager publication](https://github.com/Katsiarynakavaleuskaya/PulsePlate/actions/runs/50487486456/job/155782609231) stopped independently. [#2507](https://github.com/Katsiarynakavaleuskaya/PulsePlate/pull/2507) carries the signed PostgreSQL base renewal, four publisher input reads and current monitoring image qualification. Require actual digest pullback and successful downstream consumers before closure.
   - Target PR: #2393 (`codex/main-recovery-secure-staging`) merged; PR #2394 merged as `b89e833af752d2b68f8d8b0fa99ab18b59e856e9`; #2398 merged as `c9261d628282adac3e6e90d9694d5d2ede2d4bc6`; current bounded successor is `codex/fix-cd-admission-and-reuse-reference`; original MAIN-RECOVERY-1 v2 DoD and owner-added TLS/encrypted staging criteria remain open
   - [PR #2508](https://github.com/Katsiarynakavaleuskaya/PulsePlate/pull/2508) (2026-12-18, OPEN). The owner admitted the additional [BusyBox finding](../security/CVE-2026-124747-busybox.md) in both Caddy images after [compiler admission failed](https://github.com/Katsiarynakavaleuskaya/PulsePlate/actions/runs/50304011654/job/155165371685). Security and DevOps must verify the corrected compiler and runtime against all six affected package occurrences, preserve the approved monitoring inputs and repeat the protected Caddy qualification before ordinary use.
   - [PR #2508](https://github.com/Katsiarynakavaleuskaya/PulsePlate/pull/2508) (2026-12-17, OPEN). Security and DevOps own the six HIGH findings across retained compiler and runtime images. [Candidate 49983554061](https://github.com/Katsiarynakavaleuskaya/PulsePlate/actions/runs/49983554061) stopped at compiler admission. Keep publication on hold until independent rebuilds, fresh native controls, both readers and post-merge digest verification succeed. No new suppression. Evidence for [CVE-2026-97044](../security/CVE-2026-97044-go.md), [CVE-2026-97047](../security/CVE-2026-97047-go.md), [CVE-2026-97048](../security/CVE-2026-97048-go.md), [CVE-2026-97049](../security/CVE-2026-97049-go.md), [CVE-2026-97050](../security/CVE-2026-97050-go.md), [CVE-2026-97053](../security/CVE-2026-97053-go.md).
@@ -485,6 +551,13 @@ If it is not recorded here — it does not exist.
   - Bookworm libzstd (2026-12-11 UTC). Signed Debian Bookworm-security package `1.5.4+dfsg2-5+deb12u1` passed the exact base-guest amd64 package, loader ownership and zstd roundtrip checks alongside glibc u15. Candidate for #2513 uses the official fix and removes only the obsolete backport exception. Hosted image build, strict scan and publication remain required. [Official replacement evidence](../security/CVE-2026-124851-libzstd.md#official-bookworm-replacement)
   - Trivy cache-miss follow-up (P1, DevOps and security). Review by December 3, 2026. Target the next substantive Docker producer qualification. The standalone Trivy 0.76.2 cache miss removed the tracked policy directory after the scan copy was prepared. The canonical PR-only 0.74.0 reader passed all 122 controls with a warm cache and uses the same setup action. Preserve the accepted Prometheus-bound `build.yml` bytes for #2495. Qualify the next update by passing all 122 controls with cold and warm scanner caches and rejecting a tampered scan copy. [Standalone cache miss](https://github.com/Katsiarynakavaleuskaya/PulsePlate/actions/runs/45837762264/job/139971071187) · [Canonical warm-cache pass](https://github.com/Katsiarynakavaleuskaya/PulsePlate/actions/runs/45837585553/job/139970443030)
 
+<a id="ledger-p1-caddy-ordinary-verifier-reader"></a>
+- [ ] **P1 — Verify the retained Caddy image on ordinary monitoring verifier PRs**
+  - Target PR: Pending verifier-only monitoring receiver after the combined image repair.
+  - Owner: DevOps and `security-auditor`. [#2508](https://github.com/Katsiarynakavaleuskaya/PulsePlate/pull/2508) delivered the ordinary reader and the [compiler recovery](https://github.com/Katsiarynakavaleuskaya/PulsePlate/actions/runs/50484052007). [#2507](https://github.com/Katsiarynakavaleuskaya/PulsePlate/pull/2507) also changes Caddy inputs and must qualify its own candidate. Verify the ordinary path separately on a future verifier-only receiver.
+  - At head `ed228cf35`, the staging and production deploy scripts needed updated pins for the reviewed verifier bytes. Changing `scripts/deploy.sh` selected Caddy. Its `caddy_bound_pr` reader required the publisher repair’s two-workflow change and exited 1 with `publisher_repair_exact_direct_delta`. [PR #2507](https://github.com/Katsiarynakavaleuskaya/PulsePlate/pull/2507) · [Caddy job log](https://github.com/Katsiarynakavaleuskaya/PulsePlate/actions/runs/46132891855/job/140941829468)
+  - Acceptance requires a read-only ordinary consumer to prove the allowed verifier change against its exact bytes and both deploy pins, then verify the trusted immutable Caddy image against the original artifact and publication predecessor and pass all native controls and Trivy. Negative controls must reject other protected changes and ambiguous inputs. Preserve the existing B/K/W bootstrap and prove that the PR introducing this policy cannot use it to admit itself.
+
 <a id="ledger-p1-staging-operational-alerting"></a>
 - [ ] P1: Complete staging host visibility and tested failure notifications
   - Owner: @katsiaryna_kavaleuskaya with DevOps and security-auditor
@@ -495,6 +568,7 @@ If it is not recorded here — it does not exist.
   - Carryover (EN): This substantive corrective carrier records observed #2472 repository/main/activation/A/B progress without a standalone docs-only or ledger-only PR. Preserve the original publication-failure exit 2 and 09:24 mail, the corrected missing-test-baseline failure exit 1 and 09:41 mail, genuine baseline equality and every original R01–R44 criterion; old-template receipts do not establish corrected content.
   - Email-runbook correction (EN): Explicit HTML and plaintext share one constant existing runbook destination. Both existing deploy readers require the full literal canonical UTF-8 LF bytes; the owning native SMTP fixture inspects actual decoded alternatives and ordered singleton href, with separate native inert-label rendering. Current-material local/native/CI/review gates, exact human merge, concrete host application and actual corrected-mail/opened-link proof remain required. No credential, private-topology, image, CVE exception or timing change is admitted.
   - Activation prerequisite (EN): PR #2477 wires `scripts/verify_premium_alias_telemetry.py` and `scripts/ops/notify_premium_alias_checkpoint_failure.py` to the existing canonical manifest reader and passes its selected `PROMETHEUS_RUNTIME_REF` in each Compose child environment. Before synchronizing a changed governed Compose model into a contour with running checkpoint units, or enabling/re-enabling either unit, prove both fresh installed-unit invocations against the selected full Compose model in the existing substantive OBS2A operational follow-up. Repository caller tests, process-local exports and default-off examples do not establish installed-host execution, corrected mail, schedule, production T0 or 30-day outcomes. This accounting grants no host synchronization or activation authority.
+  - OPS-03 handoff: [Independent observation and delivery](#ledger-p1-ops03-alert-delivery) owns the remaining host and backup checks. Preserve the separate channel evidence and rollback procedure in [Operational Signals](../deploy/OPERATIONAL_SIGNALS.md#staging-observation-ops-03).
   - Reason for remaining deferral (EN): The earlier alias-only slice left host exporters, notification routing and whole-Droplet visibility open. Routing and received A/B are now separately observed; remaining host exporters and independent whole-Droplet visibility require their own bounded lane. This item does not imply missing Kubernetes components caused attestation failures.
   - Links: `deploy/prometheus/prometheus.yml`; `deploy/docker-compose.staging.yaml`; `docs/deploy/OPERATIONAL_SIGNALS.md`; `docs/deploy/STAGING.md`; [PR #2393](https://github.com/Katsiarynakavaleuskaya/PulsePlate/pull/2393)
   - DoD: Select a bounded Compose-compatible design for host CPU/RAM/disk visibility, service/database availability, backup age/failure and scrape failures; define actionable thresholds and operator-approved notification destinations; prove alert delivery with synthetic failures; include an independently hosted availability observation for whole-Droplet loss and a documented log inspection/retention path. Preserve internal-only metrics endpoints, secret-file handling and the production/staging evidence boundary. Kubernetes, Grafana, exporters, new services or paid monitoring require the subsequent reviewed scope and are not authorized by this entry.
@@ -850,11 +924,25 @@ If it is not recorded here — it does not exist.
     - `npm:undici` `7.29.0` — [GHSA-2gqq-gqf2-x968](https://github.com/advisories/GHSA-2gqq-gqf2-x968), [GHSA-2jfj-6hjv-fm6j](https://github.com/advisories/GHSA-2jfj-6hjv-fm6j), [GHSA-3wwx-pv8p-q78v](https://github.com/advisories/GHSA-3wwx-pv8p-q78v), [GHSA-3xpg-4rpp-hhhm](https://github.com/advisories/GHSA-3xpg-4rpp-hhhm), [GHSA-8436-99hf-9mmv](https://github.com/advisories/GHSA-8436-99hf-9mmv), [GHSA-pmjh-fq2x-6v4x](https://github.com/advisories/GHSA-pmjh-fq2x-6v4x), [GHSA-r53p-7pc4-xj5r](https://github.com/advisories/GHSA-r53p-7pc4-xj5r), [GHSA-rfgv-xxqx-mfg5](https://github.com/advisories/GHSA-rfgv-xxqx-mfg5), [GHSA-rx4f-c7p8-82vq](https://github.com/advisories/GHSA-rx4f-c7p8-82vq), [GHSA-w293-vg96-wgc3](https://github.com/advisories/GHSA-w293-vg96-wgc3).
     - `npm:vite` `8.0.16` — [GHSA-587h-7wmj-h5pm](https://github.com/advisories/GHSA-587h-7wmj-h5pm), [GHSA-698v-4r3x-3vcv](https://github.com/advisories/GHSA-698v-4r3x-3vcv), [GHSA-r825-w8mm-5pxw](https://github.com/advisories/GHSA-r825-w8mm-5pxw).
 
-    CAB-07C achieved 13 of 14 acceptance criteria. Main CI and local sanity passed.
+    At the #2484 merge checkpoint, CAB-07C achieved 13 of 14 acceptance criteria.
+    Main CI and local sanity passed.
     The owner verified anonymous delivery of the encrypted archive. The six continuity
     records retain their original Drive IDs, and both CAB branches and all four CAB
-    worktrees have been removed after recovery. C13 remains partial until the
-    Prometheus publisher and its downstream CD checks succeed on the repaired main.
+    worktrees were removed after recovery. C13 was partial at that checkpoint.
+
+    CAB-07C follow-up confirmed C13 on the
+    [Prometheus repair #2506](https://github.com/Katsiarynakavaleuskaya/PulsePlate/pull/2506).
+    On [#2505](https://github.com/Katsiarynakavaleuskaya/PulsePlate/pull/2505),
+    the [publisher](https://github.com/Katsiarynakavaleuskaya/PulsePlate/actions/runs/46111947164/job/140882264853)
+    and [consumer](https://github.com/Katsiarynakavaleuskaya/PulsePlate/actions/runs/46111947258/job/140880093279)
+    succeeded on `828b282673a6ecb12c64c7bbc02881f38c8d7453`. The retained
+    `publication.json` records `unchanged_published` with zero compile and copy
+    invocations. The original #2484 failure remains recorded above.
+    C14 records historical recovery and cleanup. On December 19, 2026 the seven
+    encrypted files matched the inventory metadata and checksums. The archive
+    folder, inventory and files allowed editing by anyone with the link.
+    Read-only access and a fresh independent restore remain unverified.
+
     CLIENT-ARCH-1, CapEOS, CAB-07D, CAB-08 and CAB-09 remain open.
     No standalone docs-only, backlog-only or housekeeping PR is planned.
   - Reason (EN): Keep the accepted continuation visible without mixing production Swift,
@@ -880,13 +968,15 @@ If it is not recorded here — it does not exist.
     - [x] CAB-07B: UI-primitives lint cleanup and mandatory recursive cohort
       merged in #2471, carrying CAB-07A repository reconciliation; execution CLOSED
       with its own merge, post-merge and retained terminal receipts above.
-    - [ ] CAB-07C: active admitted pages/features lint cohort plus CAB-07B repository
-      closeout from actual merge/post-merge receipts; preserve product semantics.
-      Own acceptance and lifecycle evidence remain pending; no separate docs-only closeout PR.
-    - [ ] CAB-07D: later complete mandatory frontend lint coverage. Preserve the
-      original full/frontend and five residual API-test diagnostics for these slices;
-      CAB-07D stays open until those and every admitted remaining surface are closed.
-      CAB-07A's production result is not whole-frontend cleanliness.
+    - [ ] CAB-07C: pages/features lint and CAB-07B reconciliation merged in #2484.
+      See the C13 repair and the open archive access discrepancy above.
+    - [ ] CAB-07D: implement mandatory ESLint for all eligible `frontend/src`
+      TypeScript and TSX files. At `81500b69` the full glob returned 309 paths,
+      18 duplicate imports (including five in API tests), one regex spacing
+      error and one explicit-any warning. The three prior commands passed.
+      Candidate validation, hosted CI, review and merge remain pending.
+      This selection excludes declarations and the exact `src/api/schema.ts`
+      and makes no lint claim for files outside `frontend/src`.
     - [ ] CAB-08: Web bundle work; exact scope and DoD require its own admission.
     - [ ] CAB-09: Mac Catalyst/macOS admission; no platform support is changed by CAB-03.
   - DoD:
@@ -1336,13 +1426,22 @@ If it is not recorded here — it does not exist.
     are changed.
 
 <a id="ledger-p1-graph-fed-1-read-only-evidence-projection"></a>
-- [ ] P1: GRAPH-FED-1 typed read-only evidence projection
+- [x] P1: GRAPH-FED-1 typed read-only evidence projection
   - Owner: backend-engineer / architecture-specialist / security-auditor
   - Priority: P1
   - Target PR: [#2480](https://github.com/Katsiarynakavaleuskaya/PulsePlate/pull/2480)
     on codex/graph-fed-1-evidence-projection
-  - Status: In implementation; focused material validation and the required
-    PR/review/current-head CI lifecycle remain pending.
+  - Status: Merged and terminally closed in PR #2480 as
+    `7b28b502c3d257c1da905ed386d79fab1a12869a`; its own post-merge CI
+    [37832590536](https://github.com/Katsiarynakavaleuskaya/PulsePlate/actions/runs/37832590536)
+    completed successfully. Retained owner reconciliation covers all 50
+    GRAPH-FED-1 criteria, 230 archive members, six same-ID document readbacks
+    and owned cleanup. This closes that projection's DoD only.
+  - Carryover (EN): OCW-1A carrier PR
+    [#2487](https://github.com/Katsiarynakavaleuskaya/PulsePlate/pull/2487)
+    reconciles this stale ledger state; #2480 remains the owning Target PR.
+    Dynamic native OCW delivery and paired FitChef capture are tracked
+    separately below.
   - Area: pure core / offline evidence inspection
   - Reason (EN): Return the complete represented exact claim/context/time
     neighborhood and explicit revision/dependency closure in one inspection,
@@ -1362,6 +1461,234 @@ If it is not recorded here — it does not exist.
     broader Evidence Graph umbrella.
   - Rollback (EN): Revert projection/inspect while preserving source v1 and
     legacy validate/report; no migration or provider switch.
+
+<a id="ledger-p1-ocw-1a-evidence-consumer"></a>
+- [ ] P1: OCW-1A existing Evidence Graph advisory consumer
+  - Owner: agent-coordinator / security-auditor / QA / evaluation owner
+  - Priority: P1
+  - Target PR: [#2487](https://github.com/Katsiarynakavaleuskaya/PulsePlate/pull/2487)
+    on `codex/ocw-1a-fitchef-evidence-consumer`.
+  - Status: Open non-draft implementation PR. Frozen capture and assessment
+    cover 16 observations across eight paired synthetic units, with 16
+    published reservations and US$2.40 reserved under the approved cap.
+    The actual coordinator consumer replay covers all 16 delivered observations;
+    independent QA and criterion-level acceptance evidence are retained separately
+    from current-head CI/review and terminal closeout. Full individually evidenced
+    acceptance of all 53 criteria, current-head CI/review, merge authorization
+    and terminal same-ID document/archive/owned-cleanup closeout remain open.
+  - Measurement (EN): The immutable provider-blind six-dimension assessment,
+    unblinded only after immutable assessment, retains 10 defect, five
+    no-change and one data-gap verdicts with unchanged judgments. These are
+    eight paired units, not 16 independent quality units or production rates; no provider
+    superiority or production improvement is claimed. US$2.40 is reservation,
+    not an invoice or a known full actual cost.
+  - Area: existing orchestration/eval seams
+  - Reason (EN): GRAPH-FED-1 delivers read-only inspection; current coordinator
+    and QA still need independently bound advisory material and observed
+    answer/source reconciliation without new runtime authority.
+  - Carryover (EN): Carrier #2487 reconciles only the verified #2480 owning
+    ledger item. Preserve #2459's closed implementation and wider open
+    Evidence Graph, provider, cost-routing and semantic-cache owners. Retain
+    measured response gaps under the separate product AI/evaluation follow-up
+    below; measurement does not fix or authorize production behavior changes.
+  - Historical publication exception (EN, 2026-10-21; now retired):
+    - Retirement checkpoint (2026-10-29 Minsk): The exact-37 exception expired
+      at `2026-10-28T00:00:00Z` and supplies no current ignore or `SKIP`
+      authority. The owner-authorized stacked integration adopts published
+      [PR #2497](https://github.com/Katsiarynakavaleuskaya/PulsePlate/pull/2497)
+      parent `bb5eb7b54a32de98928e8b5095aed175c51b4c90` and its
+      [Python stabilization remediation](../security/PYTHON_STABILIZATION_2026_10.md).
+      The October 29 inputs included certifi `2026.10.19`, Pillow `13.0.0`
+      and OpenTelemetry API `1.45.1`. The `requirements.txt` SHA-256 was
+      `82f147c28b29cbfcc8babf6090140acac048cbe0d6a9e76bfd1399c2d711e18b`.
+    - Fresh native evidence: `bash -x /workspaces/PulsePlate/scripts/ci_pip_audit.sh`
+      exited 0 with pip-audit `2.10.1`, without ignore or waiver flags.
+      All six canonical runtime, Docker-runtime, data, evals, RAG-vector and
+      RAG-vector-CPU manifests reported scanner exit 0, zero findings and
+      successful inventory validation. Original/copied manifest and helper
+      bytes remained bound and unchanged. Audit terminal receipt SHA-256:
+      `e595ba8a97642cbde608e2323ff0f8fda8e260beb938e0a39d220045991a0677`;
+      raw stderr SHA-256:
+      `404b2a5eea9821e48ce05a6ee5be96aa5a390102c9ed6cdadc3211bb65f87842`.
+      This retired the publication exception for the October integration.
+      PR #2497 has since merged. Hosted current-head security,
+      review, merge and all 53 OCW criteria remain separate requirements.
+    - Priority: P1. Owner: agent-coordinator / security-auditor (tracking).
+      Target PR: [#2487](https://github.com/Katsiarynakavaleuskaya/PulsePlate/pull/2487)
+      is the exception carrier. At the original checkpoint the
+      certifi/Pillow/OpenTelemetry remediation owner and target were unassigned;
+      the imported remediation now belongs to #2497, separately from
+      #2494's Alertmanager work.
+    - Authorization checkpoint (2026-10-21): The first authorized normal
+      non-force publication was consumed at `419842d8` on
+      `2026-10-21T17:35:18Z`. Subsequent correcting publications of this same
+      PR remain bounded by the same direct temporary owner instruction and
+      unchanged expiry; the consumed one-use receipt cannot be reused.
+      At `2026-10-21T23:04:03Z`, the owner explicitly answered "Yes, add these
+      16 IDs" to extend this same PR's temporary inventory from nine to 25.
+    - Authorization addendum (2026-10-23): After the native exact-25 audit
+      at `b770945d058532cc7ca62560f771fea801fff214` exited 1 with 12
+      additional findings, the owner directly authorized those exact 12 IDs
+      for the same publication exception, making 37 in total. The expiry
+      remains `2026-10-28T00:00:00Z`; no versions or other scope changed.
+    - Historical exact scope: `requirements.txt:23` retained `certifi==2026.1.4` with
+      `PYSEC-2026-4320`; `requirements.txt:125` retains `pillow==12.3.0` with
+      `CVE-2026-112895`, `CVE-2026-112400`, `CVE-2026-112397`,
+      `CVE-2026-112896`, `CVE-2026-112897`, `CVE-2026-112395`,
+      `CVE-2026-112404`, `CVE-2026-112899`, `CVE-2026-112402`,
+      `CVE-2026-112900`, `CVE-2026-112893`, `CVE-2026-112392`,
+      `CVE-2026-112891`, `CVE-2026-112405`, `CVE-2026-112390`,
+      `CVE-2026-112401`, `CVE-2026-112901`, `CVE-2026-112391`,
+      `CVE-2026-112894`, `CVE-2026-112406`, `CVE-2026-112399`,
+      `CVE-2026-112892`, `CVE-2026-112393` and `CVE-2026-112396`.
+      The separately authorized additions retain `pillow==12.3.0` at
+      `requirements.txt:125` with `CVE-2026-96638`, `CVE-2026-96641`,
+      `CVE-2026-96640`, `CVE-2026-96642`, `CVE-2026-96639`,
+      `CVE-2026-96643`, `CVE-2026-96637`, `CVE-2026-96644`,
+      `CVE-2026-96778`, `CVE-2026-96636` and `GHSA-78g4-xqwv-q3g8`;
+      `requirements.txt:101` retains `opentelemetry-api==1.44.0` with
+      `CVE-2026-114603`.
+      Frozen requirements SHA-256:
+      `45856873613fa43e5ac34c2673ecd3cb29e97aecf33b91dedcefcf7aee56d054`.
+    - Evidence: The actual unignored strict audit exited 1; retain
+      `artifacts/orchestration/ocw-1a/coordinator-oct21/remote-required-pip-audit/pip-audit.log`,
+      SHA-256 `f67eaf65fc3f5f5c0da5b0d19fbbe84285abc0218adf3f5d6ba076a2fc52592d`.
+      The fresh native audit at `5a41e070983ed85c93922db0a2a40398598774cc`
+      also exited 1: "Found 16 known vulnerabilities, ignored 9 in 1 package";
+      requirements remained identical and no publication followed that failure.
+      Retain `artifacts/orchestration/ocw-1a/coordinator-oct21/correcting-waived-audit-readback-proof.json`
+      and its raw audit SHA-256
+      `e0db11164c5ee05c871de2a8a281c8c50a5a72ba1684b7d56c0be3e1af580e27`.
+      PyPI reports `13.0.0` as the fix for the 24 Pillow records; this exception
+      does not establish remediation or an unfixed-upstream condition.
+      The later exact-25 native audit at `b770945d058532cc7ca62560f771fea801fff214`
+      exited 1: "Found 12 known vulnerabilities, ignored 25 in 2 packages".
+      Retain the raw audit SHA-256
+      `94e6c5250ac994e7f92603a140192bc47ac92950b8f418c83843ca03e898333a`.
+      The source and frozen requirements were unchanged; no push followed.
+      The scanner reports `13.0.0` for the 11 additional Pillow IDs and
+      `1.45.1` for OpenTelemetry API as fixes. Their temporary acceptance
+      establishes neither remediation nor an unfixed-upstream condition.
+    - Historical procedure (expired; not current authorization): Before each
+      correcting publication, run a fresh native pinned
+      pip-audit v2.10.1 with the existing strict hook arguments and 37 repeated
+      `--ignore-vuln` options; require exit 0, exactly these 37 ignored
+      advisories, no additional findings/errors and exact current material and
+      frozen requirements binding. Retain a new private actual publication
+      receipt for each normal push. `PIP_AUDIT_IGNORE_VULNS` is unsupported.
+      Only that push process may use `SKIP=pip-audit`; every other stock hook
+      remains required, without global exports or hook/config/scanner changes.
+    - Expiry/removal: unchanged `2026-10-28T00:00:00Z`, or earlier upon
+      requirements/version/inventory drift, remediation or owner revocation;
+      no automatic renewal or extension of the consumed one-use receipt.
+      Record each actual publication in retained lane evidence and the PR body;
+      retire this ledger exception with the owning dependency fix and an
+      unignored strict audit exit 0. On expiry, drift, a new finding or scanner
+      error, do not push and preserve the evidence.
+    - That historical decision accepted exactly 37 known advisories temporarily;
+      the decision itself recorded no remediation,
+      unignored security PASS, current-head CI, readiness or merge authority.
+      All 53 original acceptance criteria and the existing DoD remain governing.
+  - Historical Docker source-manifest deadline extension (EN, 2026-10-23):
+    - Stacked adoption (2026-10-29 Minsk): the source manifest was
+      byte-identical to parent #2497 at `bb5eb7b54a32de98928e8b5095aed175c51b4c90`,
+      with `review_by=2026-10-30`, unchanged `generated_at=2026-10-04` and
+      unchanged 17 artifact records. This imports the parent's source window;
+      PR #2491 superseded that window with the December 31 review date.
+      OCW follows the landed catalog and its current boundary tests.
+    - Owner: agent-coordinator / security-auditor. Priority: P1.
+      Target PR: [#2487](https://github.com/Katsiarynakavaleuskaya/PulsePlate/pull/2487).
+    - Reason: The operator requested a bounded deadline extension to finish
+      this PR. Accept continued use of the existing reviewed source inventory
+      through `review_by=2026-10-28` inclusive; `2026-10-29` fails closed.
+      Preserve `generated_at=2026-10-04`, the prior October 21 deadline and all
+      17 artifact identities, URLs, versions and digests. No fresh upstream
+      review, source acquisition, native qualification or image scan is claimed.
+    - Removal/DoD: Reassess the complete source inventory with current evidence
+      before the deadline and land the owning reviewed renewal/remediation,
+      or retain the stale-date failure after expiry. No automatic renewal.
+      Rollback restores `review_by=2026-10-21` and the corresponding contract
+      assertions; the source gate then remains blocked on current dates.
+    - This changes no recipe, source inventory, dependency or validator rule.
+      The independent exact-37 publication exception still expires at
+      `2026-10-28T00:00:00Z`; this inclusive calendar deadline does not renew it.
+      Prometheus publication, iPad UI cancellation and other required failures
+      keep their independent owners and remain blocking until proven corrected.
+  - Independent npm diagnostic (EN, 2026-10-29 Minsk): the exact imported
+    frontend lock returned npm audit exit 1 with 12 rows (three low, five
+    moderate, three high, one critical); root npm reported zero. Raw frontend
+    JSON SHA-256: `69bd51259af681109bb9307342e4753796d095e74354642f8fc17b86e077e4da`.
+    Eight rows overlap the parent's retained diagnostic inventory. Newly
+    observed advisory identities are `deepmerge@4.3.1` / `GHSA-gcqx-w48m-w2h4`
+    and `qs@6.16.0` / `GHSA-6pq8-jhm2-2vcw`, with propagated deepmerge-wrapper
+    and style-dictionary rows. Keep the full inventory and original reports;
+    no package action, suppression, non-applicability or security PASS is claimed.
+    Follow-up owner: dependency/security + frontend tooling; priority P1;
+    target `PR-TBD-DEPENDENCY-NEXT-SUBSTANTIVE` under the existing
+    [Dependency Epic](#ledger-p1-dependency-alerts-after-main-recovery).
+    DoD: reconcile exact current advisory ranges, dependency surfaces and
+    consumer applicability, then obtain fresh admission for necessary remedies
+    and their native/current-head security evidence. This diagnostic establishes
+    no failed required OCW gate or active OCW runtime trigger; actual applicable
+    gate failures still require closure before readiness. No frontend remediation
+    or new automatic PR is added to OCW.
+  - Links: docs/evals/EVIDENCE_RELATION_CAUSAL_AUDIT_V1.md,
+    docs/evals/FITCHEF_CLAIM_EVIDENCE_EVAL_V1.md,
+    docs/orchestration/AGENT_CONTEXT_MAP.md
+  - DoD: All 53 owner-accepted OCW-1A-AC-v1.0 items (A01-A13, B01-B21,
+    C01-C19) retain individual observed evidence; exact current dynamic
+    attachment and immutable canonical complete graph/source reconciliation;
+    literal false flags and whole 64-KiB depth-one bound; actual native
+    coordinator/QA consumption; eight RU canonical scenarios and 16 actual
+    guarded mascot observations with identical paired inputs/full prompts;
+    provider-blind six-dimension assessment after freeze; shared US$4.80/32
+    physical-send cap with durable integer reservations and complete failures;
+    narrow gates/current-head CI/review, separate merge approval and governed
+    same-ID document/archive/owned-cleanup closeout.
+  - Out of scope (EN): Public API/DTO/OpenAPI, production provider migration,
+    nutrition calculations, product plan mutation, semantic cache, graph
+    serving, knowledge promotion and foreign CD/nightly fixes.
+  - Rollback (EN): Revert the optional attachment, closed comparison mode,
+    fixtures and their coverage membership; retain private captured evidence
+    and the unchanged graph/runtime/default dispatch contracts.
+
+<a id="ledger-p1-fitchef-observed-nutrition-response-gaps"></a>
+- [ ] P1: FitChef mascot observed nutrition and action gaps from OCW-1A
+  - Owner: product AI / backend-engineer / evaluation owner
+  - Priority: P1
+  - Target PR: `PR-TBD` through separately admitted product response-quality
+    work after owner review of the frozen #2487 observations.
+  - Status: Deferred measured response-quality follow-up; original answers,
+    sources, raw-to-final origins and six-dimension judgments remain frozen.
+  - Area: FitChef mascot message / action extraction and fallback / evaluation
+  - Reason (EN): OCW-1A observes output quality against supplied synthetic
+    evidence; its graph/capture/consumer implementation does not repair
+    production response behavior. These findings need bounded component-owner
+    remedies and regression evidence in their own admitted product lane.
+  - Observed gaps (EN): Unsupported nutrition composition and diary estimates
+    in N01/N07; unsolicited food advice in N01/N02/N03/N05; English
+    task-mismatched default actions in N02/Sol and N06/Sonar; an unsupported
+    removal assertion in N06/Sonar; unresolved preparation/catalog
+    applicability in N06/Sol; and light/small-meal plus added-walk action
+    framing in N08/Sonar. N08's source support remains unknown; its wording
+    concern establishes no compensatory intent or general safety conclusion.
+  - Links: [OCW-1A #2487](https://github.com/Katsiarynakavaleuskaya/PulsePlate/pull/2487),
+    docs/evals/FITCHEF_CLAIM_EVIDENCE_EVAL_V1.md#ocw-1a-closed-paired-nutrition-comparison,
+    docs/roadmap/BACKLOG_LEDGER.md#ledger-p1-ocw-1a-evidence-consumer,
+    docs/roadmap/BACKLOG_LEDGER.md#ledger-p1-noos-1c-fitchef-response-quality-routing,
+    docs/roadmap/BACKLOG_LEDGER.md#ledger-p1-noos-fitchef-cost-routing
+  - DoD: Review the exact affected message/action components and retain
+    deterministic controls for missing amount/composition, applicable product
+    information, RU action language and task relevance, and ordinary bounded
+    non-compensatory support. Preserve supplied-density arithmetic, the N02
+    correction, measured peel handling and already peeled mass; leave missing
+    preparation/density explicit. Admit and validate any production prompt,
+    extraction or fallback remedy separately, keeping nutrition/plan authority
+    in canonical backend owners and original capture/judgment bytes unchanged.
+  - Out of scope (EN): Provider switching, the broader cost-routing owner,
+    nutrition engines, public API migrations, new retrieval/cache serving or
+    generalized model/safety claims. This entry authorizes no new provider run
+    or production change and reopens neither #2459 nor #2480.
 
 <a id="ledger-p1-noos-1b-fitchef-answer-evaluation"></a>
 - [x] P1: NOOS-1B FitChef answer-content evaluation
@@ -1928,8 +2255,8 @@ If it is not recorded here — it does not exist.
 - [ ] P1: First-class authenticated principal mapping for API-key-derived subjects
   - Owner: @katsiaryna_kavaleuskaya (Backend / Security)
   - Priority: P1
-  - Target PR: Follow-up after PR-3 auth/tier/BOLA contract pack
-  - Status: Open
+  - Target PR: SEC-AUTH-01 (`codex/sec-auth-apple-account-session`) for server operations, then the existing Apple, journal and billing work packages
+  - Status: Open. SEC-AUTH-01 covers verified Apple login, independent sessions, self-read, logout and legacy isolation. [Principal contract](../security/AUTHENTICATED_PRINCIPAL_MAPPING.md) governs rollback. Native integration, passkeys, verified history migration, purchase ownership, deletion, recovery and runtime alert validation remain release work.
   - Area: security / auth / subject isolation
   - Reason (EN): Current backend contract derives subject principals from authenticated API keys for adherence, nutrition, feedback, RAG, and paid-tier route isolation. PR-3 records and tests that contract, but the long-term auth model still needs first-class user-authentication mapping and operational alerting for suspicious cross-subject attempts without moving product truth into clients.
   - Links: `docs/security/SEC-001-bayes-adherence-horizontal-privilege-escalation.md`, `docs/security/API_AUTH_TIER_BOLA_CONTRACT_PACK.md`, `tests/security/_api_authz_contracts.py`, `docs/contracts/RAG_CONTRACT.md`
@@ -4425,6 +4752,10 @@ Entries are sorted by priority, then theme, then title. Theme uses `Area:` when 
 
 <a id="ledger-p1-depsec2-multi-ecosystem-dependency-closure"></a>
 - [ ] P1: DEPSEC-2 multi-ecosystem dependency coverage and compatibility closure
+  - Ruby, 2026-12-24. The [Addressable remediation](../security/DEPSEC_2_ADDRESSABLE_REMEDIATION.md) carries the lock change from [#2509](https://github.com/Katsiarynakavaleuskaya/PulsePlate/pull/2509) onto the RubyZip 3.9.0 graph. Verify alerts #800 through #813 after merge.
+  - npm, 2026-12-24. [#2525](https://github.com/Katsiarynakavaleuskaya/PulsePlate/pull/2525) merged at `c448ad0a`. GitHub marked the nine outstanding npm alerts fixed and reported no open npm alerts at 13:48 UTC.
+  - npm snapshot, 2026-12-24. The [eight-package remediation](../security/DEPSEC_2_NPM_SNAPSHOT_REMEDIATION.md) includes parse5 from the refreshed full audit. Both native audits returned zero findings on the candidate. Reconcile Dependabot after merge and keep Ruby separate.
+  - On December 20, [#2507](https://github.com/Katsiarynakavaleuskaya/PulsePlate/pull/2507) observed 23 [open Dependabot alerts](https://github.com/Katsiarynakavaleuskaya/PulsePlate/security/dependabot) on `8573a3f02`. The frontend lock had nine, including critical [Vite 968](https://github.com/Katsiarynakavaleuskaya/PulsePlate/security/dependabot/968) and [cross-spawn 793](https://github.com/Katsiarynakavaleuskaya/PulsePlate/security/dependabot/793). The iOS Ruby lock had 14 for addressable. The Caddy build uses the frontend lock. The final image receives the compiled site. An image scan cannot close these lockfile alerts. Keep remediation with the existing ecosystem owners and the next admitted dependency PR for each ecosystem. Reconcile fresh ranges, replay the native resolver and verify closure on GitHub. Neither lock changes in #2507.
   - Owner: @katsiaryna_kavaleuskaya
   - Priority: P1
   - Target PR: DS-1 completed via PR #2318; DS-2 repository carrier merged via PR #2323 and provider correction via PR #2326; DS-3 completed via PR #2345; CodeQL alert #650 uses `codex/security-vip-error-sanitization`; reproduction-gated DS-4 remains a separate PR
@@ -4578,8 +4909,8 @@ Entries are sorted by priority, then theme, then title. Theme uses `Area:` when 
 - [ ] P1: TestClient lifecycle and session-fixture isolation cleanup
   - Owner: @katsiaryna_kavaleuskaya
   - Priority: P1
-  - Target PR: PR #2312 (TC2-09), merged PR #2325 / PR #2330 stabilization, merged PR #2332 direct-getter ownership stabilization, merged PR #2334 (TC2-09B), merged PR #2342 (TC2-09C), merged [PR #2351](https://github.com/Katsiarynakavaleuskaya/PulsePlate/pull/2351) (TC2-09D, squash merge `e58f911c372bb46e1f0e99436feb0ca34c22b82d`), merged [PR #2353](https://github.com/Katsiarynakavaleuskaya/PulsePlate/pull/2353) (TC2-09E, squash merge `74b3ef863d3f663400c11a11e0f9aa37012b2fdf`), merged [PR #2357](https://github.com/Katsiarynakavaleuskaya/PulsePlate/pull/2357) (TC2-09F, squash merge `cf096f335a53c1ce056f570142ca9b20a13eb0b1`), merged [PR #2361](https://github.com/Katsiarynakavaleuskaya/PulsePlate/pull/2361) (TC2-09G, squash merge `f2dc7f222c17cc8357240b7e0015ecc1c465fbe3`), merged [PR #2366](https://github.com/Katsiarynakavaleuskaya/PulsePlate/pull/2366) (TC2-09H, squash merge `13f393f95e14e60fd6f3d3adf6caae0fcebaa508`), merged prerequisite [PR #2372](https://github.com/Katsiarynakavaleuskaya/PulsePlate/pull/2372) (squash merge `863d16ea2328dd32fa6fec6cef4d8f117b6edf85`), merged TC2-09I carrier [PR #2377](https://github.com/Katsiarynakavaleuskaya/PulsePlate/pull/2377) (squash merge `88de202b984c070357fa983cf303e7e5c6cc7df3`), merged Targets/Gaps fixture ownership [PR #2448](https://github.com/Katsiarynakavaleuskaya/PulsePlate/pull/2448) (squash merge `4e32408e930a2c1b71944c59ca46254eb8f4a055`), merged TC2-09J [PR #2458](https://github.com/Katsiarynakavaleuskaya/PulsePlate/pull/2458) (squash merge `f9ffd9ab7eecfa2dc7ef0ac234887228297d26c0`), merged TC2-09K [PR #2467](https://github.com/Katsiarynakavaleuskaya/PulsePlate/pull/2467) (squash merge `bd145f2ae207b20c1460b712c62698d579b20325`), merged TC2-09L [PR #2479](https://github.com/Katsiarynakavaleuskaya/PulsePlate/pull/2479) (squash merge `b6216455419c34bd9f0341a2f487594deb623d1e`), merged TC2-09M [PR #2482](https://github.com/Katsiarynakavaleuskaya/PulsePlate/pull/2482) (squash merge `0c25bcf605bd01153ce94d2bdf7c5df3463cff2a`), and current TC2-09N on branch `codex/testclient-tc2-09n-premium-week-fixture` ([PR #2485](https://github.com/Katsiarynakavaleuskaya/PulsePlate/pull/2485)); terminal TC2-10 remains TBD
-  - Status: 🟡 In progress — TC2-09I merged in PR #2377 and Targets/Gaps fixture ownership merged in [PR #2448](https://github.com/Katsiarynakavaleuskaya/PulsePlate/pull/2448) as `4e32408e930a2c1b71944c59ca46254eb8f4a055`. TC2-09J VIP shoplist-preview lifecycle migration merged in [PR #2458](https://github.com/Katsiarynakavaleuskaya/PulsePlate/pull/2458) as `f9ffd9ab7eecfa2dc7ef0ac234887228297d26c0`. TC2-09K PRO session-cookie lifecycle ownership closed through merged [PR #2467](https://github.com/Katsiarynakavaleuskaya/PulsePlate/pull/2467), squash `bd145f2ae207b20c1460b712c62698d579b20325`, and terminal successful [post-merge CI run 37522349993](https://github.com/Katsiarynakavaleuskaya/PulsePlate/actions/runs/37522349993) on that squash. TC2-09L hermetic rate-limit lifecycle implementation merged in [PR #2479](https://github.com/Katsiarynakavaleuskaya/PulsePlate/pull/2479) as `b6216455419c34bd9f0341a2f487594deb623d1e`; agreed post-merge lifecycle completed per the presented closeout. Original DoD remains 29/31 achieved, with B10 and C07 partial: the observed pre-merge wait occurrence is five observations / 60 seconds, while successful full four-gate pre-merge strict execution and final freshness before the manual merge were not established. TC2-09M isolated weekly-plan error lifecycle migration merged in [PR #2482](https://github.com/Katsiarynakavaleuskaya/PulsePlate/pull/2482) as `0c25bcf605bd01153ce94d2bdf7c5df3463cff2a`; terminal same-squash [main CI run 38177503707](https://github.com/Katsiarynakavaleuskaya/PulsePlate/actions/runs/38177503707), attempt 2, and [security job 114600910596](https://github.com/Katsiarynakavaleuskaya/PulsePlate/actions/runs/38177503707/job/114600910596) succeeded. M post-merge sanity, same-ID continuity, archive/recovery, actual owned cleanup and final QA receipts are reconciled below. TC2-09N premium-week router fixture migration is current on `codex/testclient-tc2-09n-premium-week-fixture` ([PR #2485](https://github.com/Katsiarynakavaleuskaya/PulsePlate/pull/2485)); its observed local validation is recorded below, while current-head CI, post-open review, canonical closeout, separate exact-head human merge approval and post-merge proof remain pending. The lifecycle tracker, umbrella, and terminal TC2-10 remain open.
+  - Target PR: PR #2312 (TC2-09), merged PR #2325 / PR #2330 stabilization, merged PR #2332 direct-getter ownership stabilization, merged PR #2334 (TC2-09B), merged PR #2342 (TC2-09C), merged [PR #2351](https://github.com/Katsiarynakavaleuskaya/PulsePlate/pull/2351) (TC2-09D, squash merge `e58f911c372bb46e1f0e99436feb0ca34c22b82d`), merged [PR #2353](https://github.com/Katsiarynakavaleuskaya/PulsePlate/pull/2353) (TC2-09E, squash merge `74b3ef863d3f663400c11a11e0f9aa37012b2fdf`), merged [PR #2357](https://github.com/Katsiarynakavaleuskaya/PulsePlate/pull/2357) (TC2-09F, squash merge `cf096f335a53c1ce056f570142ca9b20a13eb0b1`), merged [PR #2361](https://github.com/Katsiarynakavaleuskaya/PulsePlate/pull/2361) (TC2-09G, squash merge `f2dc7f222c17cc8357240b7e0015ecc1c465fbe3`), merged [PR #2366](https://github.com/Katsiarynakavaleuskaya/PulsePlate/pull/2366) (TC2-09H, squash merge `13f393f95e14e60fd6f3d3adf6caae0fcebaa508`), merged prerequisite [PR #2372](https://github.com/Katsiarynakavaleuskaya/PulsePlate/pull/2372) (squash merge `863d16ea2328dd32fa6fec6cef4d8f117b6edf85`), merged TC2-09I carrier [PR #2377](https://github.com/Katsiarynakavaleuskaya/PulsePlate/pull/2377) (squash merge `88de202b984c070357fa983cf303e7e5c6cc7df3`), merged Targets/Gaps fixture ownership [PR #2448](https://github.com/Katsiarynakavaleuskaya/PulsePlate/pull/2448) (squash merge `4e32408e930a2c1b71944c59ca46254eb8f4a055`), merged TC2-09J [PR #2458](https://github.com/Katsiarynakavaleuskaya/PulsePlate/pull/2458) (squash merge `f9ffd9ab7eecfa2dc7ef0ac234887228297d26c0`), merged TC2-09K [PR #2467](https://github.com/Katsiarynakavaleuskaya/PulsePlate/pull/2467) (squash merge `bd145f2ae207b20c1460b712c62698d579b20325`), merged TC2-09L [PR #2479](https://github.com/Katsiarynakavaleuskaya/PulsePlate/pull/2479) (squash merge `b6216455419c34bd9f0341a2f487594deb623d1e`), merged TC2-09M [PR #2482](https://github.com/Katsiarynakavaleuskaya/PulsePlate/pull/2482) (squash merge `0c25bcf605bd01153ce94d2bdf7c5df3463cff2a`), merged TC2-09N [PR #2485](https://github.com/Katsiarynakavaleuskaya/PulsePlate/pull/2485) (squash merge `13556deaf2ddcbff733b7c4ff1a4f0516494770b`), merged TC2-09O [PR #2515](https://github.com/Katsiarynakavaleuskaya/PulsePlate/pull/2515) (squash merge `8e6905d424eaa20cb790ac3774ee5f9c34606a33`), and TC2-09P [PR #2529](https://github.com/Katsiarynakavaleuskaya/PulsePlate/pull/2529). Terminal TC2-10 remains TBD.
+  - Status: 🟡 In progress — TC2-09I merged in PR #2377 and Targets/Gaps fixture ownership merged in [PR #2448](https://github.com/Katsiarynakavaleuskaya/PulsePlate/pull/2448) as `4e32408e930a2c1b71944c59ca46254eb8f4a055`. TC2-09J VIP shoplist-preview lifecycle migration merged in [PR #2458](https://github.com/Katsiarynakavaleuskaya/PulsePlate/pull/2458) as `f9ffd9ab7eecfa2dc7ef0ac234887228297d26c0`. TC2-09K PRO session-cookie lifecycle ownership closed through merged [PR #2467](https://github.com/Katsiarynakavaleuskaya/PulsePlate/pull/2467), squash `bd145f2ae207b20c1460b712c62698d579b20325`, and terminal successful [post-merge CI run 37522349993](https://github.com/Katsiarynakavaleuskaya/PulsePlate/actions/runs/37522349993) on that squash. TC2-09L hermetic rate-limit lifecycle implementation merged in [PR #2479](https://github.com/Katsiarynakavaleuskaya/PulsePlate/pull/2479) as `b6216455419c34bd9f0341a2f487594deb623d1e`; agreed post-merge lifecycle completed per the presented closeout. Original DoD remains 29/31 achieved, with B10 and C07 partial: the observed pre-merge wait occurrence is five observations / 60 seconds, while successful full four-gate pre-merge strict execution and final freshness before the manual merge were not established. TC2-09M isolated weekly-plan error lifecycle migration merged in [PR #2482](https://github.com/Katsiarynakavaleuskaya/PulsePlate/pull/2482) as `0c25bcf605bd01153ce94d2bdf7c5df3463cff2a`; terminal same-squash [main CI run 38177503707](https://github.com/Katsiarynakavaleuskaya/PulsePlate/actions/runs/38177503707), attempt 2, and [security job 114600910596](https://github.com/Katsiarynakavaleuskaya/PulsePlate/actions/runs/38177503707/job/114600910596) succeeded. M post-merge sanity, same-ID continuity, archive/recovery, actual owned cleanup and final QA receipts are reconciled below. TC2-09N merged in [PR #2485](https://github.com/Katsiarynakavaleuskaya/PulsePlate/pull/2485) as `13556deaf2ddcbff733b7c4ff1a4f0516494770b`. Its scoped acceptance and the separate main CI timeout are recorded below. TC2-09O merged in [PR #2515](https://github.com/Katsiarynakavaleuskaya/PulsePlate/pull/2515). TC2-09P covers the separate combined weekly coverage module. The lifecycle tracker, umbrella, and terminal TC2-10 remain open.
   - Area: tests / FastAPI lifecycle / session cleanup
   - Finding Type: resource lifecycle debt
   - Reason (EN): open-ended `TestClient(...)` usage and stale closeable resources are still present across the suite and need a dedicated wave so the canonical pattern becomes `env first, client second` without mixing in broad env cleanup.
@@ -4612,9 +4943,16 @@ Entries are sorted by priority, then theme, then title. Theme uses `Area:` when 
     - Merged TC2-09K PRO session-cookie lifecycle carrier: [PR #2467](https://github.com/Katsiarynakavaleuskaya/PulsePlate/pull/2467) on branch `codex/testclient-pro-session-cookie-lifecycle` squash-merged as `bd145f2ae207b20c1460b712c62698d579b20325`. The bounded carrier centralizes the sole local fixture in `tests/test_pro_session_cookie_auth.py` through the existing `open_test_client(main_app)`, with an explicit `_session_cookie_env` dependency and existing transport-compatible response alias. Target constructor delta is `1 → 0`, preserving all 14 original nodes and assertions, function-scoped cookie jars, real authorization, and the full environment/client lifecycle order. Terminal historical [merged-main CI run 37522349993](https://github.com/Katsiarynakavaleuskaya/PulsePlate/actions/runs/37522349993) completed successfully on that same squash; it provides K closure evidence, not L current-head validation or global-main health. This same-PR Carryover reconciles the stale K ledger status without repeating K implementation, its terminal closeout/archive, or its paused monitor, and without opening a separate docs-only closure PR. The lifecycle tracker, umbrella, and TC2-10 remain open.
     - Merged TC2-09L hermetic rate-limit lifecycle carrier: [PR #2479](https://github.com/Katsiarynakavaleuskaya/PulsePlate/pull/2479) on branch `codex/testclient-tc2-09l-rate-limit-lifecycle` squash-merged as `b6216455419c34bd9f0341a2f487594deb623d1e`. The bounded work migrated the 14 local direct constructors in `tests/test_rate_limit_llm_and_exports_api.py` to explicit `open_test_client(app)` contexts, with a function-scoped module-local limiter opt-in after `reset_environment` and `_disable_singleton_rate_limiters`, preserving the same 14 nodes, 42 requests, fresh apps/limiters with memory storage, exact `200 → 200 → 429`, JSON Content-Type, EN/RU/ES messages, and full VIP error envelope. Agreed post-merge lifecycle completed per the presented closeout; terminal historical [merged-main CI run 37808957838](https://github.com/Katsiarynakavaleuskaya/PulsePlate/actions/runs/37808957838) succeeded on that same squash. The [PR #2479 post-merge proof and qualified closeout](https://github.com/Katsiarynakavaleuskaya/PulsePlate/pull/2479) retain the original 29/31 achieved, B10 and C07 partial, and observed five observations / 60 seconds pre-merge wait occurrence. Successful complete four-gate pre-merge strict execution and final freshness before the manual merge were not established; no retrospective PASS or accumulated-cache cause is inferred. This same-PR Carryover reconciles the stale L repository status without repeating K reconciliation, L lifecycle/archive, or opening a separate docs-only closeout PR. These synthetic-route framework tests do not prove production endpoint authorization, receipt verification, or universal network isolation; historical L evidence is not M current-head validation or global-main health. The umbrella and TC2-10 remain open.
     - Merged TC2-09M isolated weekly-plan error lifecycle carrier: [PR #2482](https://github.com/Katsiarynakavaleuskaya/PulsePlate/pull/2482) on branch `codex/testclient-tc2-09m-weekly-error-lifecycle` squash-merged as `0c25bcf605bd01153ce94d2bdf7c5df3463cff2a`. The bounded work replaced the two raw constructors in `tests/test_premium_week_router_isolated.py` with two explicit `open_test_client(app)` contexts, preserving both original local apps, mocks, request sites, outer dependency-override cleanup, and distinct TypeError versus handled JSON 500 error oracles. Terminal historical [main CI run 38177503707](https://github.com/Katsiarynakavaleuskaya/PulsePlate/actions/runs/38177503707), attempt 2, succeeded on that squash; its [security rerun job 114600910596](https://github.com/Katsiarynakavaleuskaya/PulsePlate/actions/runs/38177503707/job/114600910596) completed Python setup, Bandit and pip-audit successfully. Retained M receipts establish the 11-case merged-code sanity, all three final same-ID Drive readbacks, archive inventory/checksum/extraction and Git recovery, actual owned checkout/branch/scratch cleanup, and final ordinary QA Work Review with all 52 criteria achieved. The recovery checkpoint alone did not establish then-pending CI or cleanup; the later terminal-main and actual-cleanup receipts supply those separate observations. The dated M bounded AST baseline is 334 sites / 82 files overall and 333 / 81 outside `tests/_client.py`; it is not an arithmetic forecast for N. This same-PR Carryover reconciles M from the retained terminal-main, Drive, archive/recovery, cleanup and closing-QA receipts without repeating its implementation, security rerun, review/Runner chain or archive/cleanup. Historical M evidence is not N current-head validation or global-main health. L remains 29/31 achieved with B10/C07 partial at the stable PR #2479 pointer; K/J and the paused K monitor stay untouched. The lifecycle tracker, umbrella and TC2-10 remain open.
-    - Current TC2-09N premium-week router fixture lifecycle carrier: branch `codex/testclient-tc2-09n-premium-week-fixture` ([PR #2485](https://github.com/Katsiarynakavaleuskaya/PulsePlate/pull/2485)) moves the sole raw constructor in `tests/test_premium_week_router.py` from class-wide setup to one function-scoped `premium_week_client(test_environment)` fixture that yields inside `open_test_client(app)` for the original isolated FastAPI/router. Only the four HTTP cases request the fixture; all eight original node names, four requests, exact `200 / 200 / 400 / 400`, payloads, headers, mock targets/order, error details and `6.75` response normalization are retained, with JSON Content-Type assertions before decoding. Four model test bodies remain unchanged and request no client. Observed local evidence confirms target recognized constructors `1 → 0`, module-owned client setups `8 → 4`, and the same eight collected original nodes with all four model bodies unchanged. The normal, reversed-original-node and two-worker xdist target runs each passed all eight cases; the focused lifecycle/direct-client/isolated/migrated pack passed 19 cases, the policy/import/environment pack passed 48, all-files pre-commit passed, and branch-scoped validation passed nine selected tests. These local results do not establish current-head CI or overall completion. Current-head CI, post-open review, canonical closeout, separate exact-head human merge approval and post-merge proof remain pending. The operator start-only exception permits N independently of separately owned red/pending main and PR #2477; it grants no check bypass or merge authority. Shared helpers/conftests, guards, runtime, API/OpenAPI, dependencies, workflows and other cohorts remain outside this slice; zero guard exclusions are removed.
-    - TC2-09N same-PR governance recovery: the actual [stale canonical seal root](https://github.com/Katsiarynakavaleuskaya/PulsePlate/pull/2485#discussion_r4282801962) remains open. Native OWNER inspection metadata has `createdAt < updatedAt` with explicit `lastEditedAt=null`; the inspected-phase correction preserves exact identity/revision binding and the other guards. Actual historical retirement in Q_fix `e57c806811c96b80fa1b418877c6b8711eccc3ad` and its retained receipts remain preserved; the unreleased one-shot `retire-stale` command, private deletion helpers and orphaned proof-empty predicate have since been removed. The retained implementation enforces strict decoded positive-integer draft identity, whole-input canonical mapping inventory and controlled canonical extraction errors at the disposition CLI; removal of the deletion operation does not prove atomic filesystem safety or historical no-loss. Actual final material M includes the genuine executable/test and documentation corrections. Freeze, self-review and seal must bind that final M; ordinary FIXED proof names the appropriate real reachable post-comment fix ancestor, including historical Q_fix for the original recovery, and one generated mapping-only R ADD must be the sole direct child of M. Historical inspection I0 stays preserved and unused. Actual R publication/restoration, current-head gates and the remaining original 36 plus 11 recovery outcomes still require their own evidence; no future SHA, provider claim, readiness, terminal carryover or merge/CI/Drive/archive/cleanup completion is inferred. Existing direct operator procedural authorization remains separate from those observations, and L's 29/31 qualification is unchanged.
-    - TC2-09N outgoing carryover obligation: the next substantive TestClient PR must reconcile actual N PR/squash, same-SHA post-merge CI, focused sanity, a fresh bounded constructor census, all three same-ID Drive readbacks, archive/checksum/extraction/Git recovery and actual owned cleanup receipts into this repository section. N must first preserve that explicit handoff in the existing capsule, Execution Tracker and final handoff, naming each unfinished obligation with owner and evidence pointer. Do not repeat N implementation or create a separate docs-only closeout; retain L 29/31 achieved with B10/C07 partial, leave K/J and the paused K monitor untouched, and keep the umbrella and TC2-10 open. Select any next cohort only from a fresh remainder; the combined modules remain candidates and are not automatically started.
+    - Merged TC2-09N premium-week router fixture migration in [PR #2485](https://github.com/Katsiarynakavaleuskaya/PulsePlate/pull/2485) moved the sole raw constructor in `tests/test_premium_week_router.py` from class-wide setup to one function-scoped `premium_week_client(test_environment)` fixture that yields inside `open_test_client(app)` for the original isolated FastAPI/router. Only the four HTTP cases request the fixture; all eight original node names, four requests, exact `200 / 200 / 400 / 400`, payloads, headers, mock targets/order, error details and `6.75` response normalization are retained, with JSON Content-Type assertions before decoding. Four model test bodies remain unchanged and request no client. Observed local evidence confirms target recognized constructors `1 → 0`, module-owned client setups `8 → 4`, and the same eight collected original nodes with all four model bodies unchanged. The normal, reversed-original-node and two-worker xdist target runs each passed all eight cases. The focused lifecycle/direct-client/isolated/migrated pack passed 19 cases, the policy/import/environment pack passed 48, all-files pre-commit passed, and branch-scoped validation passed nine selected tests.
+    - TC2-09N recovery closed with the [stale seal finding](https://github.com/Katsiarynakavaleuskaya/PulsePlate/pull/2485#discussion_r4282801962) mapped to the historical fix `e57c806811c96b80fa1b418877c6b8711eccc3ad` in the [permanent review record](https://github.com/Katsiarynakavaleuskaya/PulsePlate/blob/13556deaf2ddcbff733b7c4ff1a4f0516494770b/docs/review/PR_2485_FIXED_MAPPING.md). The inspected correction preserved native OWNER identity and revision evidence with `createdAt < updatedAt` and `lastEditedAt=null`. The historical inspection remained unused. The unreleased one-shot `retire-stale` command, private deletion helpers and orphaned proof-empty predicate were removed. The retained checks enforce positive-integer draft identity, complete mapping inventory and controlled extraction errors. Removal alone does not establish atomic filesystem safety or historical no-loss.
+    - TC2-09N carryover from the [final #2485 handoff](https://github.com/Katsiarynakavaleuskaya/PulsePlate/pull/2485#issuecomment-6254468868) records reviewed head `6c703e9c5d5488442d915a153f0efabd42bb67d3`, successful [PR CI 39151853676](https://github.com/Katsiarynakavaleuskaya/PulsePlate/actions/runs/39151853676) on attempt 2 after a lint setup transport reset, strict pre-merge validation with zero unresolved threads, and squash `13556deaf2ddcbff733b7c4ff1a4f0516494770b`. Post-merge sanity passed 19/19. Scoped QA recorded 47/47 achieved (36 original and 11 recovery criteria). N measured 333 constructor sites in 81 files overall and 332 in 80 outside `tests/_client.py`. The handoff confirms matching same-ID readbacks for the [TestClient capsule](https://drive.google.com/file/d/1Qz5rHlxcHQLQlb04OYRqzSk-R3iA5Z6L/view), [Active Line Capsules](https://drive.google.com/file/d/1P1pHBD0B_EbwwtYvvOGiKro3pd0chcM5/view) and [Execution Tracker](https://drive.google.com/file/d/1jQMikTSuDHxwaZg1WlSi-Jua8pORrltW/view), archive inventory, checksum, extraction and Git recovery verification, then cleanup of N-owned worktrees and refs.
+    - The later [main CI 39159824644](https://github.com/Katsiarynakavaleuskaya/PulsePlate/actions/runs/39159824644) on that squash failed. [Python 3.13 job 117796793256](https://github.com/Katsiarynakavaleuskaya/PulsePlate/actions/runs/39159824644/job/117796793256) reported `MAIN_TEST_SHARD_TIMEOUT_FAILED label=py313 index=2 timeout_seconds=4800`. A causal link to N has not been established.
+    - TC2-09O carryover from [PR #2515](https://github.com/Katsiarynakavaleuskaya/PulsePlate/pull/2515) on `codex/testclient-tc2-09o-premium-week-combined` covers five tests and seven requests in `tests/test_premium_week_combined.py`. The original baseline at `81500b693bc4e7b7186829182e49712a0dc6a33a` passed 5/5 with permissive assertions and measured 333 constructor sites in 81 files overall, 332 in 80 outside `tests/_client.py`. O incorporated `main` at `14d0d0531c83a39aa4f705ade245a1c905969cd2` with #2508, #2507, #2511, #2514, #2527 and #2512. The [review record](https://github.com/Katsiarynakavaleuskaya/PulsePlate/blob/8e6905d424eaa20cb790ac3774ee5f9c34606a33/docs/review/PR_2515_FIXED_MAPPING.md) preserves the original negative control.
+    - O's reviewed head `0105fe526e917211ca83f5e450b2baf3511f17c1` and squash `8e6905d424eaa20cb790ac3774ee5f9c34606a33` have the same tree. All eight observed runs on the squash succeeded, including [CI 51899440641](https://github.com/Katsiarynakavaleuskaya/PulsePlate/actions/runs/51899440641) and [CD 51899440811](https://github.com/Katsiarynakavaleuskaya/PulsePlate/actions/runs/51899440811). On 2026-12-26, post-merge sanity passed 149/149 and the separate guard group passed 55/55. The independent Apple Container run passed all five O tests and the direct-client guard. The fresh census counted 331 sites in 79 files overall and 330 in 78 outside `tests/_client.py`. The difference from O's earlier baseline spans intervening changes.
+    - O recovery on 2026-12-26 verified both downloaded archives byte for byte, restored the Git objects and checked both Oracle lineages. The original 2026-12-19 Mac worktree and Oracle were unavailable on resume. Recovery evidence covers the archived material only. The TestClient capsule and Execution Tracker updates were read back. Cleanup removed two O-owned Mac worktrees, the local branch, the VPS checkout and its dependencies. The remote branch was absent.
+    - TC2-09P on `codex/testclient-tc2-09p-premium-week-coverage-combined` is owned by `qa-engineer-agent` under `agent-coordinator`. At base `411c6ebd65d712b6c8c2f67217a2e0805dd2a88e`, all 34 original tests in `tests/test_premium_week_coverage_combined.py` passed. The 32 requests produced 16 HTTP 200 and 16 HTTP 422 responses. The other two cases test the model directly. The base census matched O's post-merge count.
+    - At published head `0ea2e5afbf9e385defe079c983aff3bc44a5d2a7`, P retained all 34 node IDs and 32 request bodies. The managed client covered 15 controlled weeks, one real `WeekMenu` through serialization and 16 stage-specific rejections. Both direct model checks ran without the client. Removing only the constructor at original line 25 left 330 sites in 78 files overall and 329 in 77 outside `tests/_client.py`, with guard exclusions unchanged. Reverse order and two-worker xdist each passed 34/34, the combined suite passed 204/204 and all nine deliberate mutations failed their intended tests.
+    - The owner authorized merging #2529 only after [CAB-07D #2517](https://github.com/Katsiarynakavaleuskaya/PulsePlate/pull/2517) enters `main` and P incorporates that base. Repeat affected checks and the Oracle on the integrated material before sealing. Require fresh CI, review and strict merge-readiness checks on the exact final head. Keep TC2-09L at 29/31 with B10 and C07 partial, preserve K/J and the paused K monitor, and keep the umbrella and TC2-10 open.
     - TC2-09G closeout recovery boundary: after the authorized second main synchronization exposed the late stale-seal review root [discussion_r3890117016](https://github.com/Katsiarynakavaleuskaya/PulsePlate/pull/2361#discussion_r3890117016), the operator approved one non-runtime synthetic governance successor so PR #2361 can record the already-pushed mapping-only fix `a60c5b29ce1ccdcaac05bf2519860a7ca1e8a0f4` through the ordinary canonical `FIXED` mapping path. This recovery changes no TestClient caller, helper, fixture, Bayesian state, route, response, OpenAPI, dependency, workflow, deployment, or product behavior and grants no TC2-10 admission, tracker closure, provider claim, review approval, or merge authority.
     - Closeout recovery boundary: after the authorized ancestry-preserving main synchronization exposed a late stale-seal review finding, the operator approved one non-runtime synthetic governance successor so PR #2351 can record that finding through the ordinary canonical mapping path. This recovery changes no TestClient caller, helper, fixture, route, response, OpenAPI, dependency, deployment, or product behavior and grants no TC2-10 admission or terminal tracker claim. Review evidence is commit-bound: historical `file:line` pointers in a FIXED block are evaluated in that block's mapped fix SHA; current-head proof uses the stable `ledger-p1-test-hygiene-client-lifecycle` anchor and the current Target PR/status plus carrier/census entries.
     - Coupled correctness closure: `docs/roadmap/BACKLOG_LEDGER.md#ledger-p1-vip-auto-repair-request-contract` is implemented in the same PR #2312 work-package by explicit operator decision
@@ -8591,6 +8929,14 @@ Entries are sorted by priority, then theme, then title. Theme uses `Area:` when 
 
 ### P2
 
+<a id="ledger-p2-thesvg-root-compatibility"></a>
+- [ ] P2: Check root `thesvg` 2.0.1 to 4.0.0 compatibility
+  - Owner: dependency triage
+  - Priority: P2
+  - Target PR: [#2499](https://github.com/Katsiarynakavaleuskaya/PulsePlate/pull/2499)
+  - Reason for deferral: The major upgrade affects root icon tooling outside the Alertmanager repair.
+  - DoD: Verify the root icon workflow against 4.0.0 and reconcile the generated [root lockfile](../../package-lock.json) with the [root manifest](../../package.json).
+
 <a id="ledger-p2-experiment-runner-slack-identity-boundary"></a>
 - [x] P2: Experiment Runner Slack identity boundary
   - Owner: @katsiaryna_kavaleuskaya
@@ -9222,11 +9568,15 @@ Entries are sorted by priority, then theme, then title. Theme uses `Area:` when 
     - If pursue: venue + outline for one paper; no mandatory timeline
 
 
+<a id="bayes-adherence-uncertainty"></a>
+
 - [ ] P2: Bayesian adherence prediction and uncertainty quantification (VIP differentiator)
   - Owner: @katsiaryna_kavaleuskaya
   - Priority: P2 (after P0/P1 hardening; unique competitive advantage)
-  - Target PR: TBD (design first: core/bayesian/adherence.py, uncertainty intervals)
-  - Status: 📋 Planned
+  - Target PR: [BAYES-01 #2516](https://github.com/Katsiarynakavaleuskaya/PulsePlate/pull/2516) for internal daily evidence. AC-06 retains activation and subsequent evaluation.
+  - Status: Review in progress. The daily model separates incomplete-report frequency from the mean gap across all and incomplete reports. The full VIP item remains open.
+  - AC-06 boundary: Consider magnitude, coverage, recency, uncertainty, a confirmed goal and permission together. Keep ordinary FitChef when evidence is insufficient. Any predictive use requires an advantage on relevant held-out observations over simple alternatives. The synthetic matrix and prior sensitivity checks do not authorize activation.
+  - [Daily evidence, journal integrity and paired replay](../evals/BAYES_ADHERENCE_DAY_CLOSE_V1.md). Public v1 stays compatible. Confirm the account, goal, authorization and correction lifecycle before activation. Assess forecasting and intervention utility separately on suitable observations.
   - Reason (EN): Probabilistic personalization: P(adherence | user_context) for adaptive meal plans; confidence intervals for targets (e.g. "1800–2200 kcal, 90% confidence") instead of point estimates. Differentiator vs MyFitnessPal/Cronometer (static calculators). Prerequisites: Bayesian module design, calibration metrics (Brier score). (RU: Байесовская персонализация и доверительные интервалы для целей; уникальное конкурентное преимущество.)
   - Links:
     - docs/analysis/SCIENTIFIC_INNOVATION_ANALYSIS.md (canonical scientific review: Bayesian, uncertainty, roadmap)
@@ -9234,9 +9584,9 @@ Entries are sorted by priority, then theme, then title. Theme uses `Area:` when 
     - docs/insights/PEER_REVIEW_ANALYSIS.md (uncertainty quantification gap)
     - core/insight/creative_scientific_innovations.md (FitChef personalization)
   - DoD:
-    - Design: core/bayesian/adherence.py (or equivalent) with probabilistic adherence model
+    - Reuse `core/bayes/` for observable daily outcomes and model uncertainty.
     - VIP targets expose confidence intervals where applicable (e.g. calorie range, 90% CI)
-    - Calibration metric documented (e.g. Brier score); no regression on existing FREE/PRO contracts
+    - Evaluate calibration separately from Brier and log loss. Preserve existing FREE/PRO contracts.
 
 
 - [ ] P2: Recursive optimization for weekly meal plans (speed + scalability)
@@ -10009,7 +10359,7 @@ Entries are sorted by priority, then theme, then title. Theme uses `Area:` when 
     - ✅ All P0 security fixes complete (rate-limiting, tier guards)
     - ✅ All P1 migrations complete (constants extracted, WebSocket secured)
     - 🟡 Repository-owned Web BMR migration merged in PR #2314; staging verification and the telemetry-window start remain unclaimed
-    - 🟡 Versioned nutrition alias retirement requires the exact 30-day zero-hit production gate below
+    - 🟡 Versioned nutrition aliases follow the [production gate or the one-time LEGACY-FINAL-2A exception](#ledger-p2-premium-nutrition-alias-retirement)
   - DoD:
     - All endpoints migrated to modular routers
     - All helpers moved to canonical modules
@@ -10062,7 +10412,9 @@ Entries are sorted by priority, then theme, then title. Theme uses `Area:` when 
   - Owner: @katsiaryna_kavaleuskaya (QA implementation and Legacy post-main validation)
   - Priority: P1
   - Target PR: [PR #2493](https://github.com/Katsiarynakavaleuskaya/PulsePlate/pull/2493) (`codex/legacy-guard-baseline-reuse`)
-  - Status: OPEN / SAME-PR MAIN RECOVERY; closure requires this PR's verified current-head gates, actual post-merge main recovery and terminal reconciliation.
+  - Status: MERGED / OWN CANONICAL MAIN RECOVERED through actual squash `48d36c220ff58dec82450da66ef0599c6da71787`; canonical CI39267765991 SUCCESS with all three full native TOTALs97.62%/97.65%/97.65%, all6 artifacts/55 JUnit plans and2229 owning cases per runtime verified. Original DK2 remains NOT_ACHIEVED / OPEN under accepted human transfer to PR2494; fresh repeated Oracle B6/D7 belongs to the separate tooling PR by explicit owner amendment, failed179 stays failed. Actual terminal records are linked below; no globally-green or all-original18-achieved claim.
+  - Historical premerge status (retained): OPEN / SAME-PR MAIN RECOVERY; closure requires this PR's verified current-head gates, actual post-merge main recovery and terminal reconciliation.
+  - Terminal continuity: [verified cloud core index](https://drive.google.com/file/d/1Bc4lF3pUF4EkiYxBQjlJra-IqaCuW5QJ/view), [same-ID late receipts/outgoing/cleanup/final QA](https://drive.google.com/file/d/1whz-Dk-ErUPk1GmvuihvISBUyJ8BE03d/view). LEGACY-FINAL-1 incorporates this archived reconciliation. Global PROJECT_LEGACY/R29/O1/shared-runtime boundaries remain unchanged. The historical DoD rows stay individually retained; original DK2 remains a historical failed result transferred to #2494.
   - Reason (EN): PR #2493 owns main recovery after PR #2492 merged at `e8fad93772cb8c9eea35c0b8334706d3feffbf73` and its own main CI 39079330398 failed: Python 3.12 and 3.13 shard 2 reached the existing 4800-second watchdog and expected full coverage XML is missing. Reuse one genuine complete positive baseline within a stable module lifetime while preserving every real mutant; source-derived removal of seven duplicate positives does not establish a runtime speedup or recovered CI.
   - Terminal acceptance: PR #2493 carries main recovery and the original [PR #2492 terminal continuity](#ledger-p1-legacy-api-key-python-export-retirement) D8 work in this PR. Completion requires actual recovered-main proof and the original archive, same-ID readback, outgoing carryover, owned cleanup and final QA observations; these are this PR's own unfinished acceptance obligations, not a separate prerequisite PR. All original D1-D8 remain unchanged; PROJECT_LEGACY stays OPEN with R29 PARTIAL / UNWAIVED, historical O1 NOT_ADMITTED and the shared-runtime follow-up OPEN.
   - Scope: Same-PR main and historical selected-image recovery in twenty admitted material paths (twenty-one with the sole later mapping): `tests/test_legacy_growth_guard.py`, `tests/AGENTS.md`, this ledger, `scripts/ci/prometheus_source_image.py`, `tests/test_prometheus_source_image.py`, `.github/workflows/ci.yml`, `.github/workflows/cd.yml`, `tests/test_deploy_contract_scripts.py`, `scripts/AGENTS.md`, `scripts/deploy.sh`, `scripts/deploy_production.sh`, `scripts/QUICK_FIX_PRODUCTION.sh`, the existing generated `.secrets.baseline` (only native obsolete-public-checksum row cleanup and source-line metadata maintenance), `tests/test_cd_workflow_production_deploy_gate.py`, `tests/test_caddy_deploy_provenance.py`, `tests/test_ci_workflow_pr_size_governance_contract.py`, `scripts/orchestration/experiment_contract.py`, `scripts/orchestration/experiment_bootstrap.py`, `tests/test_experiment_bootstrap.py` and `docs/orchestration/CV_EXPERIMENTATION_PROTOCOL.md`. The three deploy callers admit only the strict helper-content digest literals and their existing public-digest annotation syntax; no deployment behavior change. Source fetcher, build workflow, manifest/Containerfile, sharder/timeouts/coverage producers or thresholds, dependencies and foreign #2476/#2494 implementation remain outside this scope.
@@ -10083,13 +10435,30 @@ Entries are sorted by priority, then theme, then title. Theme uses `Area:` when 
     - DK3: Retain both distinct Docker failures and the current canonical pin observation; preserve all source-integrity/native checks and qualify recovery truthfully without inferring a permanent root cause from a later valid response.
   - Rollback: Revert the CV applicability selector, coupled callers/tests and protocol guidance together; preserve complete context paths and prior trusted-tool evidence. Revert the owned baseline-reuse and bounded historical selected-image recovery with coupled adapters/tests/source-digest bindings and guidance/tracking through the normal reviewed lifecycle; restore a coherent reviewed helper/caller digest pair and coherently revert only its coupled native generated baseline cleanup/line metadata, preserving all unrelated fingerprint identities, verification and configuration. Preserve original retirements, all negative controls, strict source/native checks, failed-run evidence, parent history and foreign changes.
 
+<a id="ledger-p1-legacy-final-1"></a>
+
+- [ ] **Retire the Legacy Python entrypoint and growth guard (LEGACY-FINAL-1 v3)**
+  - Owner: @katsiaryna_kavaleuskaya (backend and Legacy consolidation)
+  - Priority: P1
+  - Target PR: [#2514](https://github.com/Katsiarynakavaleuskaya/PulsePlate/pull/2514)
+  - Status: Implemented in #2514. Verification on merged main is pending.
+  - Carryover: [#2436](https://github.com/Katsiarynakavaleuskaya/PulsePlate/pull/2436)
+    protects the API-key owner. Its [original finding](https://github.com/Katsiarynakavaleuskaya/PulsePlate/pull/2436#discussion_r4103872949)
+    is covered by rejecting any restoration of the retired module and checking
+    the canonical header and four functions independently.
+  - DoD: Preserve HTTP routes and OpenAPI, verify one application instance,
+    and pass the [import semantics checks](../architecture/LEGACY_COMPATIBILITY_SEAM.md#python-import-semantics).
+    Close #2436 without merging it only after these checks pass on main.
+
 <a id="ledger-p1-legacy-api-key-python-export-retirement"></a>
 
 - [ ] **Legacy API-key Python export retirement (LEGACY-API-KEY-EXPORT-RETIREMENT-1/v1)**
   - Owner: @katsiaryna_kavaleuskaya (backend and Legacy consolidation)
   - Priority: P1
   - Target PR: [PR #2492](https://github.com/Katsiarynakavaleuskaya/PulsePlate/pull/2492) (`codex/retire-legacy-api-key-exports`)
-  - Status: OPEN / POST-OPEN REVIEW CORRECTION. Exactly `legacy_app.get_api_key` and `legacy_app._get_api_key_dynamic` retire; all prior130 remain and the independent tuple appends only `[130:132]`. Canonical family5, package16/header/singleton/overrides, declared route13 and `/premium_bmr` exception retain their existing owners. Complete incoming #2490 reconciliation was applied and first committed at `16a6a3635747f86d86ec0e89a8fd45ca1cac12df`; its existing Target PR #2490 and incoming #2489/#2488 remain unchanged, and actual pre-open/post-open reviews consumed the first commit in the reviewed diff. Receiving-main reconciliation remains pending. At reviewed head `a5f395dbfab5abaf86bf3cd24eda642802b1beb2`, focused 2229/host preservation 310, required narrow gates, pre-open premortems/admitted Oracle and the declared Coordinator/QA/Bug Hunter/Security post-open chain completed; phase Oracle 2229 plus preservation 309/one existing toolchain-conditional skip is separate bounded evidence. Canonical CI 39046595879 observed security/Phase2/OpenAPI sync and Python setup SUCCESS, lint/test-pr pending, Merge readiness FAILURE for the absent canonical PR2492 mapping blob; earlier CI 39046014523 SDK zlib SHA3 failure remains retained without digest weakening or permanent root-cause fix claim. This correction adds actual PR references, the selected two-name before-upgrade canonical import migration notice and bounded new/modified test docstrings. Correction-head narrow/Oracle/current-head CI/coverage, final self-review/dispositions/provider-neutral seal/pre-closeout/single mapping/strict/wait, separately authorized exact-head merge and full D8 remain pending. No predecessor PASS, provider scan/PASS/no-findings or readiness is transferred or inferred.
+  - Status: MERGED / RECONCILED IN MAIN in PR2492 at `e8fad93772cb8c9eea35c0b8334706d3feffbf73`, followed by PR2493 own canonical-main recovery at `48d36c220ff58dec82450da66ef0599c6da71787`. Exact132/prior130 and canonical/package16/auth/route contracts preserved; incoming2490 first commit `16a6a3635747f86d86ec0e89a8fd45ca1cac12df` is RECONCILED IN MAIN with Target2490/incoming2489/2488 unchanged. Original failed E8 main is retained, not promoted to PASS. Terminal acceptance follows explicit dated Oracle/Prometheus owner amendments and actual same-ID supplement receipts.
+  - Historical premerge status (retained): OPEN / POST-OPEN REVIEW CORRECTION. Exactly `legacy_app.get_api_key` and `legacy_app._get_api_key_dynamic` retire; all prior130 remain and the independent tuple appends only `[130:132]`. Canonical family5, package16/header/singleton/overrides, declared route13 and `/premium_bmr` exception retain their existing owners. Complete incoming #2490 reconciliation was applied and first committed at `16a6a3635747f86d86ec0e89a8fd45ca1cac12df`; its existing Target PR #2490 and incoming #2489/#2488 remain unchanged, and actual pre-open/post-open reviews consumed the first commit in the reviewed diff. Receiving-main reconciliation remains pending. At reviewed head `a5f395dbfab5abaf86bf3cd24eda642802b1beb2`, focused 2229/host preservation 310, required narrow gates, pre-open premortems/admitted Oracle and the declared Coordinator/QA/Bug Hunter/Security post-open chain completed; phase Oracle 2229 plus preservation 309/one existing toolchain-conditional skip is separate bounded evidence. Canonical CI 39046595879 observed security/Phase2/OpenAPI sync and Python setup SUCCESS, lint/test-pr pending, Merge readiness FAILURE for the absent canonical PR2492 mapping blob; earlier CI 39046014523 SDK zlib SHA3 failure remains retained without digest weakening or permanent root-cause fix claim. This correction adds actual PR references, the selected two-name before-upgrade canonical import migration notice and bounded new/modified test docstrings. Correction-head narrow/Oracle/current-head CI/coverage, final self-review/dispositions/provider-neutral seal/pre-closeout/single mapping/strict/wait, separately authorized exact-head merge and full D8 remain pending. No predecessor PASS, provider scan/PASS/no-findings or readiness is transferred or inferred.
+  - Terminal continuity: [verified cloud core index](https://drive.google.com/file/d/1Bc4lF3pUF4EkiYxBQjlJra-IqaCuW5QJ/view), [same-ID late receipts/outgoing/cleanup/final QA](https://drive.google.com/file/d/1whz-Dk-ErUPk1GmvuihvISBUyJ8BE03d/view). LEGACY-FINAL-1 incorporates this archived reconciliation. Global PROJECT_LEGACY/R29/O1/shared-runtime boundaries remain unchanged. The historical DoD rows stay individually retained; original DK2 remains a historical failed result transferred to #2494.
   - Area: Legacy Python compatibility retirement
   - Reason (EN): Remove the final two functional Legacy API-key import paths while preserving actual authentication. Bounded tracked-source census and protected fresh-process controls do not prove absence of external/computed callers or hot-reload state. The explicit independent-start decision waives only the main-health start gate; it grants no own-gate, foreign ownership, residual-risk or merge waiver. #2476 parser/runtime/performance repairs and CD/Docker/Prometheus/NoSec work remain separately owned.
   - Links: [current seam](../architecture/LEGACY_COMPATIBILITY_SEAM.md#legacy-api-key-python-export-retirement), [incoming #2490](#ledger-p1-legacy-rate-limit-compatibility-retirement), `app/routers/api_key.py:16`, `tests/test_api_key_dependency_ownership.py:22`, `scripts/ci/check_legacy_growth_guard.py:40`
@@ -10205,12 +10574,22 @@ Entries are sorted by priority, then theme, then title. Theme uses `Area:` when 
 
 
 <a id="ledger-p2-premium-nutrition-alias-retirement"></a>
-- [ ] P2: Retire versioned premium nutrition aliases after exact-zero production evidence
+- [ ] P2: Retire versioned premium nutrition aliases after exact-zero evidence
   - Owner: @katsiaryna_kavaleuskaya
-  - Priority: P2 (legacy compatibility / telemetry-governed retirement)
-  - Target PR: merged [PR #2319](https://github.com/Katsiarynakavaleuskaya/PulsePlate/pull/2319) (OBS1A application/evidence foundation) → merged [PR #2324](https://github.com/Katsiarynakavaleuskaya/PulsePlate/pull/2324) (OBS1B repository contour) → merged [PR #2331](https://github.com/Katsiarynakavaleuskaya/PulsePlate/pull/2331) (Alembic image collision prerequisite) → merged bounded immutable PG15+pgvector carrier [PR #2347](https://github.com/Katsiarynakavaleuskaya/PulsePlate/pull/2347) → separate future alias-retirement PR
-  - Status: ⏳ OBS1A merged as `7e8f0f69e7a893c851cba6a3e3e87ac581b7c9e2`; OBS1B merged as `9fd673cca03ca1fd9cab3cecfba20b70803c5620`; the Alembic image collision prerequisite merged in PR #2331 as `5599317c848bcc9f094b6e9ba486d43c9ee1de2c`. The earlier authorized private-staging attempt stopped before any migration revision executed. PR #2347 replaces the floating local PostgreSQL image only for staging and `production.selfhosted` with one reproducible DHI Alpine PostgreSQL 15.19 plus pgvector 0.8.6 image, an exact existing-package GHCR digest, Trivy 0.74 suppression-free admission, one exact empty UID-70 compatibility mountpoint for fresh Docker named volumes, and fail-closed deploy contracts. Its main-only PostgreSQL compatibility job is credential-free: it consumes only credential-free repository proxy variables, while the protected `pgvector-publish` environment begins only after compatibility admission succeeds. The mountpoint does not repair or mutate existing volumes. Late exact-head review hardening makes the main classifier cover the complete finite pgvector compatibility surface, gives reuse one final read-only main/tag recheck, and requires rendered staging app/worker DSNs to match the local PostgreSQL service before any pull or quiesce. PR #2347 merged as `e5d162168a866b64f1750f396e6034643f210cca` on 2026-09-09. Its first main publication failed; MAIN-RECOVERY-1 owns the distinct CI/CD restoration and exact-main admission proof. This lane does not activate staging, change managed production, deploy production, author `T₀`, start the `30 × 24h` window, classify consumers, or authorize alias retirement; all remain required and unclaimed
-  - Reason (EN): Unknown external consumers must not be broken by inference. Removal of `/api/v1/premium/{bmr,targets,plate,gaps}` is admitted only by complete aggregated production evidence after the repository-owned Web cutover; missing or partial data fails closed. (RU: Удаление versioned aliases разрешается только после полного 30-дневного exact-zero production evidence.)
+  - Priority: P2
+  - Target PR: merged [PR #2319](https://github.com/Katsiarynakavaleuskaya/PulsePlate/pull/2319) (OBS1A application/evidence foundation) → merged [PR #2324](https://github.com/Katsiarynakavaleuskaya/PulsePlate/pull/2324) (OBS1B repository contour) → merged [PR #2331](https://github.com/Katsiarynakavaleuskaya/PulsePlate/pull/2331) (Alembic image collision prerequisite) → merged bounded immutable PG15+pgvector carrier [PR #2347](https://github.com/Katsiarynakavaleuskaya/PulsePlate/pull/2347) → merged [PR #2530](https://github.com/Katsiarynakavaleuskaya/PulsePlate/pull/2530) (LEGACY-FINAL-2A documentation) → open [PR #2531](https://github.com/Katsiarynakavaleuskaya/PulsePlate/pull/2531) (LEGACY-FINAL-2B)
+  - History: OBS1A merged as `7e8f0f69e7a893c851cba6a3e3e87ac581b7c9e2`. OBS1B merged as `9fd673cca03ca1fd9cab3cecfba20b70803c5620`. The Alembic image collision prerequisite merged in PR #2331 as `5599317c848bcc9f094b6e9ba486d43c9ee1de2c`. The earlier authorized private-staging attempt stopped before any migration revision executed. PR #2347 replaces the floating local PostgreSQL image only for staging and `production.selfhosted` with one reproducible DHI Alpine PostgreSQL 15.19 plus pgvector 0.8.6 image, an exact existing-package GHCR digest, Trivy 0.74 suppression-free admission, one exact empty UID-70 compatibility mountpoint for fresh Docker named volumes, and fail-closed deploy contracts. Its main-only PostgreSQL compatibility job is credential-free: it consumes only credential-free repository proxy variables, while the protected `pgvector-publish` environment begins only after compatibility admission succeeds. The mountpoint does not repair or mutate existing volumes. Late exact-head review hardening makes the main classifier cover the complete finite pgvector compatibility surface, gives reuse one final read-only main/tag recheck, and requires rendered staging app/worker DSNs to match the local PostgreSQL service before any pull or quiesce. PR #2347 merged as `e5d162168a866b64f1750f396e6034643f210cca` on 2026-09-09. Its first main publication failed. MAIN-RECOVERY-1 owns the distinct CI/CD restoration and exact-main admission proof. PR #2347 did not activate staging, change managed production, deploy production, author `T₀`, start the `30 × 24h` window, classify consumers, or authorize alias retirement.
+  - Status: Open. PR #2530 merged at `54ecf6454c1f24c8636dcf9d6c7e4293f10ea932`. LEGACY-FINAL-2B removes just the four versioned POST routes in the candidate. Verification, the pre-merge recheck and merge remain pending. No live deployment or production evidence is claimed.
+  - Pre-removal review on 2026-12-26 at 18:15 UTC:
+    - Staging recorded 89,263 samples per path over 2026-10-08 04:23:48.396 UTC to 2026-11-08 04:15:06.200 UTC with zero traffic across statuses. Later observations showed no hits through the review cutoff. Retain the original `HOLD` records for retention limits, restarts, release changes and a short checkpoint. The later interruptions were explained. Missing scrapes and downtime remain unmeasured.
+    - Web Nutrition Setup uses canonical PRO routes. Configured PRO keys and issued session cookies returned matching results in isolation. No supported caller of the four aliases was identified. The monitored rehearsal observed 200 and 403 on each original route, 404 after removal and the original responses after restoration.
+  - Reason (EN): A Web cutover alone cannot establish that other clients have stopped using the aliases. The default remains [720 hours of exact-zero production evidence](../deploy/OPERATIONAL_SIGNALS.md#final-30-day-evidence).
+  - **LEGACY-FINAL-2A · owner decision of 2026-12-26.** The owner confirmed internal use only and granted a one-time exception to the production window for LEGACY-FINAL-2B. It covers only POST `/api/v1/premium/bmr`, `/api/v1/premium/targets`, `/api/v1/premium/plate` and `/api/v1/premium/gaps`. The 2A documentation change left all routes live. It neither started production T₀ nor certified production traffic.
+  - Start 2B only after 2A merges and the synchronized main revision passes verification. Recheck internal-only use and the three exception conditions before removal and again before merge. First external access permanently expires the exception and restores the default rule. Rollback cannot renew it. Missing, stale, conflicting or unsupported evidence means `HOLD`.
+    - Verify the full 30-day staging interval from retained evidence with UTC bounds, source identities, raw results and a current evidence cutoff. Require finite numeric zero for each POST path across all statuses and every serving instance with continuous scrape coverage. Reconcile every later observation through each cutoff, including original `HOLD` receipts and recovery evidence. Any hit, positive current count, unresolved `HOLD` or unexplained gap blocks removal. No new 30-day wait applies.
+    - Check supported clients, including Web Nutrition Setup, against their canonical PRO routes with their actual credential classes. Any remaining dependency or unresolved legacy `200` to PRO `403` mismatch blocks removal. Preserve PRO authorization, public `/premium_bmr` and key-protected `/premium_targets`.
+    - Demonstrate [continuous monitoring and rollback](../deploy/OPERATIONAL_SIGNALS.md#versioned-alias-monitoring) before removal. Keep telemetry verifiers, history and infrastructure unchanged. Scope limits, hooks, CI and review still apply. Release and deployment require separate authorization.
+  - For either evidence path, repeat the [production authorization checks](../deploy/OPERATIONAL_SIGNALS.md#production-authorization-and-baseline) immediately before deploying the release that removes the four aliases. A merge cannot establish eligibility at cutover.
   - Current-PR security prerequisite (EN): On 2026-09-08 the operator revised C3 to adopt the verified official Prometheus main-distroless linux/amd64 image (gRPC v1.83.2) through the existing seven-field v2 selector and retire the unused unmerged derivative builder. Caddy retains gRPC v1.83.1. C3-v1 owned publication is superseded, not achieved: historical receipts 00-30 remain unchanged and no 40-80 publication occurred. Exact-image three-target Trivy and bounded version/config observations are retained; current-head CI, closeout, merge and exact-main proof remain required. No deploy, T0, credential or volume authority is added. Canonical owner: [`PR_2347_CVE_2026_84304_GRPC_GO_DERIVATIVE_REMEDIATION.md`](../security/PR_2347_CVE_2026_84304_GRPC_GO_DERIVATIVE_REMEDIATION.md).
   - Links:
     - `app/security/production_invariants.py`
@@ -10225,11 +10604,13 @@ Entries are sorted by priority, then theme, then title. Theme uses `Area:` when 
     - `docs/contracts/API_CANONICAL_MAP.md`
     - `docs/architecture/LEGACY_COMPATIBILITY_SEAM.md`
   - DoD:
-    - After separately authorized production activation, record the human-approved `T₀` and evaluate only at `T₁ >= T₀ + 30 × 24h`; staging evidence never starts the production clock
-    - For each exact route `/api/v1/premium/bmr`, `/api/v1/premium/targets`, `/api/v1/premium/plate`, and `/api/v1/premium/gaps`, preserve the query/result evidence for `sum(increase(http_requests_total{method="POST", route="<exact-path>"}[30d])) == 0`
-    - Prove aggregation across every API replica/worker plus complete scrape coverage and retention for the whole window
-    - Confirm there is no known supported consumer; no-data, partial retention, per-process-only evidence, or any hit blocks removal
-    - Remove all and only the admitted versioned aliases in a separate PR with contract and rollback tests
+    - Under the default production rule
+      - After separately authorized production activation, record the human-approved `T₀` and evaluate only at `T₁ >= T₀ + 30 × 24h`; staging evidence never starts the production clock
+      - For each exact route `/api/v1/premium/bmr`, `/api/v1/premium/targets`, `/api/v1/premium/plate`, and `/api/v1/premium/gaps`, preserve the query/result evidence for `sum(increase(http_requests_total{method="POST", route="<exact-path>"}[30d])) == 0`
+      - Prove aggregation across every API replica/worker plus complete scrape coverage and retention for the whole window
+      - Confirm there is no known supported consumer; no-data, partial retention, per-process-only evidence, or any hit blocks removal
+    - For either evidence path
+      - In a separate removal PR, test that only those four POST registrations disappear and each returns the ordinary 404. Verify unchanged public OpenAPI, both root access contracts, canonical PRO response and failure parity including authorization, and monitoring through a tested rollback.
 
 
 <a id="ledger-p1-fastlane-rubyzip-return-to-official"></a>
@@ -10540,21 +10921,8 @@ Entries are sorted by priority, then theme, then title. Theme uses `Area:` when 
     - Simulator logic is deterministic and local to existing product rules
     - No new heavy LLM endpoint or public gamification mechanics are introduced
 
-- [ ] P2: Bayesian adherence prediction and uncertainty quantification (VIP differentiator)
-  - Owner: @katsiaryna_kavaleuskaya
-  - Priority: P2 (after P0/P1 hardening; unique competitive advantage)
-  - Target PR: TBD (design first: core/bayesian/adherence.py, uncertainty intervals)
-  - Status: 📋 Planned
-  - Reason (EN): Probabilistic personalization: P(adherence | user_context) for adaptive meal plans; confidence intervals for targets (e.g. "1800–2200 kcal, 90% confidence") instead of point estimates. Differentiator vs MyFitnessPal/Cronometer (static calculators). Prerequisites: Bayesian module design, calibration metrics (Brier score). (RU: Байесовская персонализация и доверительные интервалы для целей; уникальное конкурентное преимущество.)
-  - Links:
-    - docs/analysis/SCIENTIFIC_INNOVATION_ANALYSIS.md (canonical scientific review: Bayesian, uncertainty, roadmap)
-    - docs/insights/COMPREHENSIVE_PHILOSOPHY_LOGIC_MATH_CBT_ANALYSIS.md (Bayesian + CBT integration)
-    - docs/insights/PEER_REVIEW_ANALYSIS.md (uncertainty quantification gap)
-    - core/insight/creative_scientific_innovations.md (FitChef personalization)
-  - DoD:
-    - Design: core/bayesian/adherence.py (or equivalent) with probabilistic adherence model
-    - VIP targets expose confidence intervals where applicable (e.g. calorie range, 90% CI)
-    - Calibration metric documented (e.g. Brier score); no regression on existing FREE/PRO contracts
+See [the existing Bayesian adherence and uncertainty item](#bayes-adherence-uncertainty)
+for the internal BAYES-01 milestone and the remaining VIP work.
 
 - [ ] P2: Recursive optimization for weekly meal plans (speed + scalability)
   - Owner: @katsiaryna_kavaleuskaya
@@ -14811,6 +15179,12 @@ Entries are sorted by priority, then theme, then title. Theme uses `Area:` when 
       - `docs/orchestration/contracts/creative_code_lifecycle_transition_analytics.v1.schema.json`
       - `tests/test_creative_code_lifecycle_transition_analytics.py`
     - DoD: one exact validated mixed v2 snapshot deterministically yields aggregate adjacent-transition counts, complete/incomplete terminal-lineage accounting, and fixed cycle histograms; ambiguous/incompatible/stale input fails closed; output retains no raw lineage; mode-`0600` atomic no-replace publication, byte-identical replay, read-only validation, focused tests, and normal PR governance pass; no backfill or runtime/routing/learning/merge authority is added.
+  - BAYES-02 aggregate shadow forecast report (deferred by owner):
+    - Owner: @katsiaryna_kavaleuskaya
+    - Priority: P2
+    - Target PR: BAYES-02 (after the MVP priority review)
+    - Reason: The known single pilot does not establish recurring reporting demand. Keep [shadow v1](../orchestration/contracts/CREATIVE_CODE_LIFECYCLE_BAYESIAN_SHADOW_CONTRACT.md) unchanged.
+    - DoD: Revisit after independent forecasts accumulate or manual review becomes recurrent. Validate per-family coverage, unfinished runs and paired Brier against 0.5 without changing agent decisions.
   - Shadow Bayesian lifecycle forecast/scoring v1 and one prospective Pilot:
     - Priority: P1
     - Owner: @katsiaryna_kavaleuskaya

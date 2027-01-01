@@ -44,16 +44,35 @@ publication and immutable pullback, then verify the selected consumers
 on the actual updated PR. A historical candidate build alone does not
 establish publication. Stop a dependent check if its evidence is missing.
 
-Before a long hook, check the Git objects read by the selected tests inside
-the actual receiver. A squash can leave a pinned controller outside both
-parent histories. For the Prometheus workflow tests, read the full controller
-SHA from the candidate workflow. With replacement objects disabled, require
-`git rev-parse --disambiguate="$controller"` to print exactly that SHA and
-verify the commit, regular path and blob against the reviewed source using
-[the existing helper](../../tests/helpers/prometheus_control.py). If absent,
-transfer only the verified missing history, confirm the working tree and
-index are unchanged and rerun the affected test before the broader hook.
-Never substitute the current checkout for the pinned revision.
+For a new development container, first run `make devcontainer-bootstrap`.
+The SDK wheelhouse must include the runtime, test and development locks.
+The test lock supplies the Python binding for pgvector. The distinct
+server extension comes from the qualified PostgreSQL image. Rebuild a
+stale wheelhouse before trying to repair a missing binding offline.
+
+Before a long hook that selects the Prometheus workflow tests, run
+`make prepare-prometheus-control` at the root of the actual VPS receiver.
+A squash can leave the controller outside both parent histories. The command
+checks the CI and CD checkout pins, then verifies the designated commit and
+regular controller blob with [the offline helper](../../tests/helpers/prometheus_control.py).
+Only a confirmed missing commit triggers one fetch of that full SHA and its
+history from the public PulsePlate GitHub HTTPS URL. The temporary bare
+repository uses the receiver's object store without its Git configuration,
+credentials or refs. Allow space and time for full history on a cold receiver.
+
+Record the verified revision, confirm HEAD, refs, FETCH_HEAD, index and
+working files are unchanged, then run the affected tests. Stop on a crossed
+pin, incomplete history, Git warning or failed public fetch. Keep the original
+diagnostics. Never substitute the current checkout for the pinned revision.
+Tests and hooks do not invoke this preparation command.
+
+Check free space on the actual test temporary filesystem inside the
+receiver. The Alertmanager publisher checks 4 GiB of working space plus
+the 384 MiB archive, 2432 MiB expansion and 512 MiB reserve. The resulting
+7424 MiB floor applies at each materialization. A 7 GiB temporary mount
+cannot satisfy it even on a host with ample free disk. Allow for other
+test outputs and concurrent work. Use a dedicated, private task directory
+on a sufficiently large filesystem and keep the original failure logs.
 
 ## Agent/operator quick path
 

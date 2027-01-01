@@ -5,16 +5,16 @@ default_platform(:ios)
 
 APP_STORE_LOCALES = %w[ru-RU en-US es-ES].freeze
 IOS_APPSTORE_ASSETS_RUNBOOK = "docs/runbooks/IOS_APPSTORE_ASSETS_ROLLOUT.md".freeze
-IOS_SNAPSHOT_RUNTIME_ID = "com.apple.CoreSimulator.SimRuntime.iOS-27-2".freeze
+IOS_SNAPSHOT_RUNTIME_ID = "com.apple.CoreSimulator.SimRuntime.iOS-27-3".freeze
 IPHONE_DEVICE_CANDIDATES = [
-  # Capture on the iOS 27.2 simulator for the current 6.9-inch App Store flow.
+  # Capture on the iOS 27.3 simulator for the current 6.9-inch App Store flow.
   "iPhone 18 Pro Max",
   "iPhone 17 Pro Max",
   "iPhone 16 Pro Max",
 ].freeze
 IPAD_DEVICE_CANDIDATES = [
-  "iPad Pro 13-inch (M4)",
   "iPad Pro 13-inch (M5)",
+  "iPad Pro 13-inch (M4)",
   "iPad Pro (12.9-inch) (6th generation)",
 ].freeze
 
@@ -22,7 +22,7 @@ def available_snapshot_devices
   @available_snapshot_devices ||= begin
     inventory = JSON.parse(sh("xcrun simctl list devices available -j"))
     devices = inventory.fetch("devices").fetch(IOS_SNAPSHOT_RUNTIME_ID) do
-      UI.user_error!("Required iOS 27.2 simulator runtime is unavailable")
+      UI.user_error!("Required iOS 27.3 simulator runtime is unavailable")
     end
     devices.select do |device|
       device["isAvailable"] == true &&
@@ -34,13 +34,15 @@ end
 
 def resolve_snapshot_device(candidates:, label:)
   candidates.each do |candidate|
-    device = available_snapshot_devices.find { |entry| entry["name"] == candidate }
-    next unless device
+    matches = available_snapshot_devices.select { |entry| entry["name"] == candidate }
+    next if matches.empty?
+    UI.user_error!("Ambiguous snapshot simulator for #{label}") unless matches.one?
+    device = matches.first
 
     UI.message("Resolved #{label}: #{candidate} (#{IOS_SNAPSHOT_RUNTIME_ID}, UDID #{device['udid']})")
     return candidate
   end
-  UI.user_error!("No available iOS 27.2 simulator found for #{label}. Tried: #{candidates.join(', ')}")
+  UI.user_error!("No available iOS 27.3 simulator found for #{label}. Tried: #{candidates.join(', ')}")
 end
 
 def resolved_snapshot_devices
@@ -133,7 +135,7 @@ platform :ios do
       test_without_building: false,
       only_testing: ["PulsePlateUITests/AppStoreScreenshotTests"],
       devices: resolved_snapshot_devices,
-      ios_version: "27.2",
+      ios_version: "27.3",
       languages: snapshot_languages,
       app_identifier: snapshot_bundle_identifier,
       output_directory: "./fastlane/screenshots",

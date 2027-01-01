@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 from pathlib import Path
 
 import pytest
@@ -195,7 +196,7 @@ def test_unavailable_preferred_device_is_not_selected() -> None:
 @pytest.mark.parametrize(
     ("mutation", "message"),
     [
-        ("wrong_runtime", "Exactly one iOS 27.2"),
+        ("wrong_runtime", "Exactly one iOS 27.3"),
         ("non_string_runtime", "invalid runtime key"),
         ("unknown_type", "Unknown device type"),
         ("invalid_udid", "Invalid simulator UDID"),
@@ -275,7 +276,7 @@ def test_cli_writes_family_and_udid_only_output(
         f"destination=platform=iOS Simulator,id={IPAD_UDID if family == 'ipad' else IPHONE_UDID}\n"
         in output
     )
-    assert "ios_runtime_id=com.apple.CoreSimulator.SimRuntime.iOS-27-2" in output
+    assert "ios_runtime_id=com.apple.CoreSimulator.SimRuntime.iOS-27-3" in output
     assert "### iOS Destination Selection" in summary_path.read_text()
     assert "untrusted" not in output + summary_path.read_text() + capsys.readouterr().out
 
@@ -411,12 +412,12 @@ def test_native_inventory_uses_resolved_xcrun_with_exact_arguments(
 @pytest.mark.parametrize(
     "key",
     [
-        "com.apple.CoreSimulator.SimRuntime.iOS-27-2-extra",
-        "com.apple.CoreSimulator.SimRuntime.iOS-27-2-1",
+        "com.apple.CoreSimulator.SimRuntime.iOS-27-3-extra",
+        "com.apple.CoreSimulator.SimRuntime.iOS-27-3-1",
         "com.apple.CoreSimulator.SimRuntime.iOS-27-0",
         "com.apple.CoreSimulator.SimRuntime.iOS-27-1",
-        "com.apple.CoreSimulator.SimRuntime.iOS-27-2 ",
-        "com.apple.CoreSimulator.SimRuntime.ios-27-2",
+        "com.apple.CoreSimulator.SimRuntime.iOS-27-3 ",
+        "com.apple.CoreSimulator.SimRuntime.ios-27-3",
         "unrelated\nname=untrusted",
         "",
         "com.apple.CoreSimulator.SimRuntime.visionOS-3-0",
@@ -453,7 +454,7 @@ def test_cli_selected_runtime_failure_survives_valid_foreign_bucket(
     device_map = devices["devices"]
     assert isinstance(device_map, dict)
     valid = device_map.pop(selector.IOS_27_RUNTIME)
-    device_map["com.apple.CoreSimulator.SimRuntime.iOS-27-2-extra"] = valid
+    device_map["com.apple.CoreSimulator.SimRuntime.iOS-27-3-extra"] = valid
     if fault != "alias-only":
         device_map["com.apple.CoreSimulator.SimRuntime.iOS-27-0"] = valid
     if fault not in ("missing", "alias-only"):
@@ -486,3 +487,258 @@ def test_cli_selected_runtime_failure_survives_valid_foreign_bucket(
     assert capsys.readouterr().out == ""
     assert output.read_text() == "existing=preserved\n"
     assert summary.read_text() == "previous summary\n"
+
+
+def _runtime() -> dict[str, object]:
+    return {"identifier": selector.IOS_27_RUNTIME, "version": "27.3", "isAvailable": True}
+
+
+@pytest.mark.parametrize(
+    "inventory",
+    [
+        {},
+        {"runtimes": {}},
+        {"runtimes": ["invalid"]},
+        {"runtimes": [_runtime(), _runtime()]},
+        {"runtimes": [dict(_runtime(), isAvailable="false")]},
+        {"runtimes": [dict(_runtime(), isAvailable=False)]},
+        {"runtimes": [dict(_runtime(), version="27.30")]},
+    ],
+)
+def test_unproven_runtime_does_not_trigger_install(
+    monkeypatch: pytest.MonkeyPatch, inventory: dict[str, object]
+) -> None:
+    monkeypatch.setattr(selector, "_native_inventory", lambda *_: inventory)
+    monkeypatch.setattr(selector, "_native", lambda *_a, **_kw: pytest.fail("unexpected install"))
+    with pytest.raises(selector.SelectionError):
+        selector._provision_runtime("/usr/bin/xcrun")
+
+
+@pytest.mark.parametrize("outcome", ["present", "installed", "missing", "timeout", "no-tool"])
+def test_verified_runtime_provisioning_is_bounded(
+    monkeypatch: pytest.MonkeyPatch, outcome: str
+) -> None:
+    calls: list[tuple[str, ...]] = []
+    slept: list[int] = []
+
+    def invoke(*args: str, timeout: int) -> str:
+        calls.append(args)
+        assert timeout == 720
+        if outcome == "timeout":
+            raise selector.subprocess.TimeoutExpired(args, timeout)
+        return ""
+
+    def inventory(*args: str) -> dict[str, object]:
+        assert args == ("/usr/bin/xcrun", "runtimes")
+        available = outcome == "present" or (outcome == "installed" and len(slept) == 1)
+        return {"runtimes": [_runtime()] if available else []}
+
+    monkeypatch.setattr(selector, "_native_inventory", inventory)
+    monkeypatch.setattr(selector, "_native", invoke)
+    monkeypatch.setattr(selector.time, "sleep", slept.append)
+    monkeypatch.setattr(
+        selector.shutil, "which", lambda name: None if outcome == "no-tool" else f"/usr/bin/{name}"
+    )
+    if outcome == "timeout":
+        with pytest.raises(selector.subprocess.TimeoutExpired):
+            selector._provision_runtime("/usr/bin/xcrun")
+    elif outcome in {"missing", "no-tool"}:
+        with pytest.raises(selector.SelectionError):
+            selector._provision_runtime("/usr/bin/xcrun")
+    else:
+        selector._provision_runtime("/usr/bin/xcrun")
+    if outcome in {"present", "no-tool"}:
+        assert calls == []
+    else:
+        assert calls == [
+            (
+                "/usr/bin/xcodebuild",
+                "-downloadPlatform",
+                "iOS",
+                "-buildVersion",
+                "27.3",
+                "-architectureVariant",
+                "arm64",
+            )
+        ]
+    assert len(slept) == {"missing": 10, "installed": 1}.get(outcome, 0)
+
+
+@pytest.mark.parametrize("family", ["iphone", "ipad"])
+@pytest.mark.parametrize(
+    "fault", ["none", "wrong-type", "wrong-udid", "bad-udid", "duplicate", "no-type", "no-runtime"]
+)
+def test_creation_verifies_native_runtime_model_family_and_udid(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, family: str, fault: str
+) -> None:
+    created: list[str] = []
+    model = selector.PREFERRED_NAMES[family][0]
+    type_id = selector.PROVISION_TYPES[family]
+    udid = IPHONE_UDID if family == "iphone" else IPAD_UDID
+    product = selector.FAMILIES[family]
+    output = tmp_path / "output"
+
+    def invoke(*args: str) -> str:
+        assert args == (
+            "/usr/bin/xcrun",
+            "simctl",
+            "create",
+            model,
+            type_id,
+            "com.apple.CoreSimulator.SimRuntime.iOS-27-3",
+        )
+        created.append(model)
+        return "broken" if fault == "bad-udid" else udid + "\n"
+
+    def inventory(tool: str, *args: str) -> dict[str, object]:
+        assert tool == "/usr/bin/xcrun"
+        if args == ("runtimes",):
+            return {"runtimes": [] if created and fault == "no-runtime" else [_runtime()]}
+        if args == ("devicetypes",):
+            entry = {"identifier": type_id, "productFamily": product}
+            if created and fault == "wrong-type":
+                entry["productFamily"] = "iPad" if family == "iphone" else "iPhone"
+            return {"devicetypes": [] if fault == "no-type" else [entry]}
+        assert args == ("devices", "available")
+        rows = []
+        if created:
+            rows.append(
+                {
+                    "name": model,
+                    "deviceTypeIdentifier": type_id,
+                    "udid": OTHER_IPHONE_UDID if fault == "wrong-udid" else udid,
+                    "isAvailable": True,
+                }
+            )
+            if fault == "duplicate":
+                rows.append(dict(rows[0], udid=OTHER_IPHONE_UDID))
+        return {"devices": {selector.IOS_27_RUNTIME: rows}}
+
+    monkeypatch.setattr(selector, "_native_inventory", inventory)
+    monkeypatch.setattr(selector, "_native", invoke)
+    monkeypatch.setattr(selector.shutil, "which", lambda name: f"/usr/bin/{name}")
+    monkeypatch.setattr(selector.sys, "argv", ["selector", "--family", family, "--provision"])
+    monkeypatch.setenv("GITHUB_OUTPUT", str(output))
+    monkeypatch.delenv("GITHUB_STEP_SUMMARY", raising=False)
+    if fault == "none":
+        assert selector.main() == 0
+        assert f"destination=platform=iOS Simulator,id={udid}" in output.read_text()
+    else:
+        assert selector.main() == 1
+        assert not output.exists()
+    assert created == ([] if fault == "no-type" else [model])
+
+
+def test_snapshot_cli_checks_both_devices_without_recreating_or_publishing(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    rows = [
+        {
+            "name": selector.PREFERRED_NAMES[family][0],
+            "udid": udid,
+            "deviceTypeIdentifier": selector.PROVISION_TYPES[family],
+            "isAvailable": True,
+        }
+        for family, udid in [("iphone", IPHONE_UDID), ("ipad", IPAD_UDID)]
+    ]
+    types = [
+        {"identifier": identifier, "productFamily": selector.FAMILIES[family]}
+        for family, identifier in selector.PROVISION_TYPES.items()
+    ]
+    inventories = {
+        "devices": {"devices": {selector.IOS_27_RUNTIME: rows}},
+        "devicetypes": {"devicetypes": types},
+        "runtimes": {"runtimes": [_runtime()]},
+    }
+    monkeypatch.setattr(selector, "_native_inventory", lambda _tool, *args: inventories[args[0]])
+    monkeypatch.setattr(selector, "_native", lambda *_a, **_kw: pytest.fail("unexpected write"))
+    monkeypatch.setattr(selector.shutil, "which", lambda name: f"/usr/bin/{name}")
+    monkeypatch.setattr(selector.sys, "argv", ["selector", "--snapshots", "--provision"])
+    monkeypatch.delenv("GITHUB_OUTPUT", raising=False)
+    assert selector.main() == 0
+    out = capsys.readouterr().out
+    assert IPHONE_UDID in out and IPAD_UDID in out
+
+
+@pytest.mark.parametrize("family", ["iphone", "ipad"])
+def test_snapshot_models_match_fastlane_order(family: str) -> None:
+    fastfile = Path(__file__).resolve().parents[1] / "ios/fastlane/Fastfile"
+    block = fastfile.read_text().split(f"{family.upper()}_DEVICE_CANDIDATES = [", 1)[1]
+    names = re.findall(r'"([^"]+)"', block.split("].freeze", 1)[0])
+    assert list(selector.SNAPSHOT_MODELS[family]) == names
+
+
+@pytest.mark.parametrize(
+    ("family", "model", "suffix"),
+    [
+        ("iphone", "iPhone 17 Pro Max", "iPhone-17-Pro-Max"),
+        ("iphone", "iPhone 16 Pro Max", "iPhone-16-Pro-Max"),
+        ("ipad", "iPad Pro 13-inch (M4)", "iPad-Pro-13-inch-M4-8GB"),
+        ("ipad", "iPad Pro (12.9-inch) (6th generation)", "iPad-Pro-12-9-inch-6th-generation-8GB"),
+    ],
+)
+@pytest.mark.parametrize("action", ["reuse", "create", "wrong-udid", "wrong-model"])
+def test_snapshot_fallback_preserves_family_model_and_created_identity(
+    monkeypatch: pytest.MonkeyPatch, family: str, model: str, suffix: str, action: str
+) -> None:
+    type_id = f"com.apple.CoreSimulator.SimDeviceType.{suffix}"
+    product = selector.FAMILIES[family]
+    preferred = selector.PROVISION_TYPES[family]
+    udid = IPHONE_UDID if family == "iphone" else IPAD_UDID
+    created: list[str] = []
+
+    def invoke(*args: str) -> str:
+        expected = (model, type_id, selector.IOS_27_RUNTIME)
+        assert args == ("/usr/bin/xcrun", "simctl", "create", *expected)
+        created.append(model)
+        return OTHER_IPHONE_UDID if action == "wrong-udid" else udid
+
+    def inventory(tool: str, *args: str) -> dict[str, object]:
+        assert tool == "/usr/bin/xcrun"
+        if args == ("runtimes",):
+            return {"runtimes": [_runtime()]}
+        if args == ("devicetypes",):
+            entries = [{"identifier": type_id, "productFamily": product}]
+            if action in {"reuse", "wrong-model"}:
+                entries.append({"identifier": preferred, "productFamily": product})
+            return {"devicetypes": entries}
+        assert args == ("devices", "available")
+        row = {
+            "name": model,
+            "deviceTypeIdentifier": preferred if action == "wrong-model" else type_id,
+            "udid": udid,
+            "isAvailable": True,
+        }
+        visible = created or action in {"reuse", "wrong-model"}
+        return {"devices": {selector.IOS_27_RUNTIME: [row] if visible else []}}
+
+    monkeypatch.setattr(selector, "_native_inventory", inventory)
+    monkeypatch.setattr(selector, "_native", invoke)
+    if action in {"wrong-udid", "wrong-model"}:
+        with pytest.raises(selector.SelectionError):
+            selector._destination("/usr/bin/xcrun", family, provision=True, snapshot=True)
+    else:
+        result = selector._destination("/usr/bin/xcrun", family, provision=True, snapshot=True)
+        assert result["device_name"] == model
+        assert result["udid"] == udid
+    assert created == ([] if action in {"reuse", "wrong-model"} else [model])
+
+
+@pytest.mark.parametrize("family", ["iphone", "ipad"])
+def test_snapshot_prefers_fastlane_order_over_inventory_order(family: str) -> None:
+    models = list(selector.SNAPSHOT_MODELS[family].items())
+    ids = [IPHONE_UDID, IPAD_UDID]
+    rows = [
+        {"name": name, "deviceTypeIdentifier": type_id, "udid": udid, "isAvailable": True}
+        for (name, type_id), udid in zip(reversed(models[1:]), ids, strict=True)
+    ]
+    types = [
+        {"identifier": type_id, "productFamily": selector.FAMILIES[family]} for _, type_id in models
+    ]
+    selected = selector.select_simulator(
+        {"devices": {selector.IOS_27_RUNTIME: rows}},
+        {"devicetypes": types},
+        family=family,
+        snapshot=True,
+    )
+    assert selected["device_name"] == models[1][0]
