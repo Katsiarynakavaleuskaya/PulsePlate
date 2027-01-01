@@ -7,6 +7,7 @@ EN: Tests for Open Food Facts client.
 
 import asyncio
 import logging
+from copy import deepcopy
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import httpx
@@ -361,6 +362,31 @@ class TestOFFClient:
             results = asyncio.run(self.client.search_products("test"))
             assert len(results) == 0
 
+    def test_strict_search_failure_is_private_and_request_local(
+        self, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        query = "private-off-enrichment-query"
+        marker = "private-off-enrichment-body"
+        monkeypatch.setattr(self.client, "BASE_URL", "https://testserver")
+        caplog.set_level(logging.DEBUG, logger="httpx")
+
+        def respond(request: httpx.Request) -> httpx.Response:
+            return httpx.Response(503, text=marker)
+
+        async def exercise() -> None:
+            await self.client.close()
+            async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as client:
+                self.client.client = client
+                with pytest.raises(RuntimeError, match="^OFF enrichment unavailable$") as error:
+                    await self.client.search_products(query, strict=True)
+                assert error.value.__context__ is None
+                assert error.value.__cause__ is None
+                assert await self.client.search_products(query) == []
+
+        asyncio.run(exercise())
+        assert query not in caplog.text
+        assert marker not in caplog.text
+
     def test_concrete_logging_sinks_are_secret_safe(
         self,
         monkeypatch: pytest.MonkeyPatch,
@@ -654,18 +680,12 @@ def test_usda_logging_sinks_are_secret_safe(
             f"{client.BASE_URL}/food/{identifier}", headers={"X-Api-Key": token_marker}
         )
 
-        assert (
-            client._parse_food_item(
-                {
-                    "fdcId": identifier,
-                    "description": body_marker,
-                    "foodNutrients": [
-                        {"nutrientId": 1003, "value": body_marker},
-                    ],
-                }
-            )
-            is None
-        )
+        food = deepcopy(response.json.return_value["foods"][0])
+        baseline = client._parse_food_item(food)
+        assert baseline is not None
+        assert baseline.nutrients_per_100g == {"protein_g": 10.0, "fat_g": 5.0, "carbs_g": 2.0}
+        food["foodNutrients"][0]["value"] = body_marker
+        assert client._parse_food_item(food) is None
 
         assert await client.get_multiple_foods([identifier, identifier + 1]) == []
         assert request_post.await_count == 2

@@ -157,7 +157,9 @@ class OFFClient:
             "vitamin-b6_100g": "b6_mg",
         }
 
-    async def search_products(self, query: str, page_size: int = 25) -> list[OFFFoodItem]:
+    async def search_products(
+        self, query: str, page_size: int = 25, *, strict: bool = False
+    ) -> list[OFFFoodItem]:
         """Search products by name.
 
         RU: Поиск продуктов по названию.
@@ -166,6 +168,8 @@ class OFFClient:
         Args:
             query: Search query (e.g., "chocolate")
             page_size: Number of results to return (max 100)
+            strict: For enrichment, raise a sanitized error on failure so only
+                a confirmed empty product list is treated as a cacheable miss.
 
         Returns:
             List of OFFFoodItem objects
@@ -187,11 +191,16 @@ class OFFClient:
             response.raise_for_status()
             data = response.json()
 
+            rows = data.get("products")
+            if not isinstance(rows, list):
+                raise ValueError("Invalid OFF product list")
             products = []
-            for product_data in data.get("products", []):
+            for product_data in rows:
                 food_item = self._parse_product_item(product_data)
-                if food_item:
+                if food_item and (not strict or food_item.nutrients_per_100g):
                     products.append(food_item)
+            if strict and rows and not products:
+                raise ValueError("No usable OFF enrichment rows")
 
             logger.info(
                 "OFF request succeeded; operation=search_products; result_count=%d",
@@ -215,7 +224,11 @@ class OFFClient:
                     "OFF request failed; operation=search_products; category=%s",
                     type(exc).__name__,
                 )
-            return []
+            if not strict:
+                return []
+
+        # Raise outside the handler so the original request cannot leak via __context__.
+        raise RuntimeError("OFF enrichment unavailable")
 
     async def get_product_details(self, barcode: str) -> OFFFoodItem | None:
         """Get detailed product information by barcode.

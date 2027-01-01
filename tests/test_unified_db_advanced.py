@@ -15,6 +15,7 @@ from io import StringIO
 from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock, call, patch
 
+import httpx
 import pytest
 
 from core.food_apis import unified_db as unified_db_module
@@ -1012,6 +1013,11 @@ class TestUnifiedFoodDatabaseCommonFoods:
             asyncio.run(db.close())
 
 
+def _off_enrichment_response() -> httpx.Response:
+    row = {"code": "456", "product_name": "Test", "nutriments": {"fiber_100g": 2.0}}
+    return httpx.Response(200, json={"products": [row]})
+
+
 class TestUnifiedFoodDatabaseEdgeCases:
     """Test edge cases and error handling."""
 
@@ -1020,6 +1026,122 @@ class TestUnifiedFoodDatabaseEdgeCases:
         """Create temporary cache directory."""
         with tempfile.TemporaryDirectory() as temp_dir:
             yield temp_dir
+
+    @pytest.mark.parametrize(
+        "outcome",
+        ["503", "timeout", "decode", "missing", "invalid", "discarded", "no-nutrients", "empty"],
+    )
+    def test_off_transport_failure_can_retry_and_confirmed_empty_is_cached(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, outcome: str
+    ) -> None:
+        monkeypatch.setenv("UNIFIED_DB_SAVE_THROTTLE_MS", "0")
+        db = UnifiedFoodDatabase(cache_dir=str(tmp_path))
+        assert db.off_client is not None
+        monkeypatch.setattr(db.off_client, "BASE_URL", "https://testserver")
+        usda = USDAFoodItem(321, "Test", None, {"protein_g": 8.0}, "Foundation", None)
+        lookup = AsyncMock(return_value=[usda])
+        monkeypatch.setattr(db.usda_client, "search_foods", lookup)
+        requests: list[httpx.Request] = []
+        cache = tmp_path / "unified_food_cache.json"
+
+        def respond(request: httpx.Request) -> httpx.Response:
+            requests.append(request)
+            if len(requests) > 1:
+                return _off_enrichment_response()
+            if outcome == "503":
+                return httpx.Response(503)
+            if outcome == "timeout":
+                raise httpx.ReadTimeout("offline timeout", request=request)
+            if outcome == "decode":
+                return httpx.Response(200, content=b"{")
+            if outcome == "missing":
+                return httpx.Response(200, json={})
+            if outcome == "invalid":
+                return httpx.Response(200, json={"products": {}})
+            if outcome == "discarded":
+                return httpx.Response(200, json={"products": [{}]})
+            if outcome == "no-nutrients":
+                return httpx.Response(200, json={"products": [{"code": "1", "product_name": "X"}]})
+            return httpx.Response(200, json={"products": []})
+
+        async def exercise() -> UnifiedFoodItem:
+            assert db.off_client is not None
+            await db.off_client.close()
+            db.off_client.client = httpx.AsyncClient(transport=httpx.MockTransport(respond))
+            try:
+                first = (await db.search_food("shared"))[0]
+                assert first.source == "USDA FoodData Central"
+                if outcome == "empty":
+                    assert db._memory_cache["search_shared"] == first
+                    assert cache.is_file()
+                else:
+                    assert "search_shared" not in db._memory_cache
+                    assert not cache.exists()
+                second = (await db.search_food("shared"))[0]
+                assert db._memory_cache["search_shared"] == second
+                if outcome == "empty":
+                    assert second == first
+                else:
+                    assert second.nutrition_provenance["fiber_g"] == "estimate"
+                return second
+            finally:
+                await db.close()
+
+        expected = asyncio.run(exercise())
+        assert len(requests) == lookup.await_count == (1 if outcome == "empty" else 2)
+        warm = UnifiedFoodDatabase(cache_dir=str(tmp_path))
+        assert warm._memory_cache == {"search_shared": expected}
+        asyncio.run(warm.close())
+
+    @pytest.mark.parametrize("outcome", ["503", "empty"])
+    def test_late_off_transport_response_preserves_concurrent_merge(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, outcome: str
+    ) -> None:
+        monkeypatch.setenv("UNIFIED_DB_SAVE_THROTTLE_MS", "0")
+        db = UnifiedFoodDatabase(cache_dir=str(tmp_path))
+        assert db.off_client is not None
+        monkeypatch.setattr(db.off_client, "BASE_URL", "https://testserver")
+        usda = USDAFoodItem(321, "Test", None, {"protein_g": 8.0}, "Foundation", None)
+        monkeypatch.setattr(db.usda_client, "search_foods", AsyncMock(return_value=[usda]))
+        cache = tmp_path / "unified_food_cache.json"
+
+        async def exercise() -> UnifiedFoodItem:
+            started = asyncio.Event()
+            release = asyncio.Event()
+
+            async def respond(request: httpx.Request) -> httpx.Response:
+                if started.is_set():
+                    return _off_enrichment_response()
+                started.set()
+                await release.wait()
+                if outcome == "503":
+                    return httpx.Response(503)
+                return httpx.Response(200, json={"products": []})
+
+            assert db.off_client is not None
+            await db.off_client.close()
+            db.off_client.client = httpx.AsyncClient(transport=httpx.MockTransport(respond))
+            first = asyncio.create_task(db.search_food("shared"))
+            try:
+                await asyncio.wait_for(started.wait(), timeout=3)
+                assert "search_shared" not in db._memory_cache
+                merged = (await db.search_food("shared"))[0]
+                assert merged.nutrition_provenance["fiber_g"] == "estimate"
+                before = cache.read_bytes()
+                release.set()
+                assert (await first)[0].source == "USDA FoodData Central"
+                assert db._memory_cache["search_shared"] == merged
+                assert cache.read_bytes() == before
+                return merged
+            finally:
+                release.set()
+                await first
+                await db.close()
+
+        merged = asyncio.run(exercise())
+        warm = UnifiedFoodDatabase(cache_dir=str(tmp_path))
+        assert warm._memory_cache == {"search_shared": merged}
+        asyncio.run(warm.close())
 
     @pytest.mark.parametrize("outcome", ["cancel", "failure"])
     def test_enrichment_publishes_only_complete_results(
@@ -1042,7 +1164,10 @@ class TestUnifiedFoodDatabaseEdgeCases:
             started = asyncio.Event()
             release = asyncio.Event()
 
-            async def supplement(query: str, page_size: int) -> list[OFFFoodItem]:
+            async def supplement(
+                query: str, page_size: int, *, strict: bool = False
+            ) -> list[OFFFoodItem]:
+                assert strict
                 if not started.is_set():
                     started.set()
                     await release.wait()
@@ -1323,7 +1448,7 @@ class TestUnifiedFoodDatabaseEdgeCases:
         usda_search.assert_awaited_once_with("Shared Source Fixture", page_size=5)
         assert off_search.await_args_list == [
             call("Shared Source Fixture", page_size=5),
-            call("Shared Source Fixture", page_size=1),
+            call("Shared Source Fixture", page_size=1, strict=True),
         ]
         assert "merged" in usda_results[0].source
         # The local menu reader cannot reuse an ordinary mixed result.

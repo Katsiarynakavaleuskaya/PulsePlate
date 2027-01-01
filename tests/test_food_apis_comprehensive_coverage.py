@@ -1309,10 +1309,10 @@ def test_scheduler_remaining_edges(tmp_path: Path, monkeypatch: pytest.MonkeyPat
 
         # 278-281: start_background_updates hitting start
         class _Sched:
-            def __init__(self):
+            def __init__(self) -> None:
                 self.is_running = False
 
-            async def start(self):
+            async def start(self) -> None:
                 self.is_running = True
 
         with patch.object(sched_mod, "get_update_scheduler", new=AsyncMock(return_value=_Sched())):
@@ -1320,10 +1320,10 @@ def test_scheduler_remaining_edges(tmp_path: Path, monkeypatch: pytest.MonkeyPat
 
         # 290-292: stop_background_updates path
         class _Sched2:
-            def __init__(self):
+            def __init__(self) -> None:
                 self.is_running = True
 
-            async def stop(self):
+            async def stop(self) -> None:
                 self.is_running = False
 
         monkeypatch.setattr(sched_mod, "_scheduler_instance", _Sched2())

@@ -809,11 +809,16 @@ class UnifiedFoodDatabase:
         # Ordinary search keeps the existing per-nutrient resolver and OFF fallback.
         if effective_prefer_source == "usda" and results and self.off_client:
             try:
-                supplemental = await self.off_client.search_products(query, page_size=1)
+                supplemental = await self.off_client.search_products(
+                    query, page_size=1, strict=True
+                )
                 if supplemental:
                     results[0] = UnifiedFoodItem.from_usda_and_off_merge(
                         results[0], UnifiedFoodItem.from_off_item(supplemental[0])
                     )
+                elif use_memory_cache and cache_key in self._memory_cache:
+                    # An empty response arriving late must not displace a completed merge.
+                    return results
             except Exception as exc:
                 logger.debug("Unified DB enrichment failed; category=%s", type(exc).__name__)
                 return results
