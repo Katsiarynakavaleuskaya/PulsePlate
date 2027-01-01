@@ -318,7 +318,7 @@ def _reference_fields() -> dict[str, object]:
     }
 
 
-def _matches_field(value: object, annotation: object) -> bool:
+def _matches_field(name: str, value: object, annotation: object) -> bool:
     """v1 has only builtin scalars, optional scalars and flat source/code tuples."""
     if annotation in (tuple[str, ...], tuple[str | None, ...]):
         return type(value) is tuple and all(
@@ -327,7 +327,9 @@ def _matches_field(value: object, annotation: object) -> bool:
         )
     if type(value) not in (str, int, bool, float, type(None)):
         return False
-    if type(value) is float and not math.isfinite(value):
+    if type(value) is float and not 0.0 <= value <= 1.0:
+        return False
+    if type(value) is int and value < (1 if name == "goal_revision" else 0):
         return False
     return type(value) is annotation or type(value) in get_args(annotation)
 
@@ -349,7 +351,7 @@ def _report(
             or type(item.values) is not dict
             or any(type(key) is not str for key in item.values)
             or item.values.keys() != schema.keys()
-            or any(not _matches_field(value, schema[key]) for key, value in item.values.items())
+            or any(not _matches_field(key, item.values[key], schema[key]) for key in schema)
             or type(item.changed_fields) is not tuple
             or any(type(key) is not str or key not in schema for key in item.changed_fields)
         ):
@@ -365,7 +367,7 @@ def _report(
             differences.append({"step": step, "field": "step", "code": code})
             continue
         values = event.state.projection()
-        changed = [name for name in values if _encode(values[name]) != _encode(target.values[name])]
+        changed = [name for name in values if values[name] != target.values[name]]
         if event.changed_fields != target.changed_fields:
             changed.append("changed_fields")
         for name in changed:

@@ -881,6 +881,14 @@ def test_A12_report_excludes_open_text(monkeypatch: pytest.MonkeyPatch) -> None:
         ("goal_revision", True),
         ("goal_active", 0),
         ("planner_confidence", float("inf")),
+        pytest.param("planner_confidence", 1.1, id="A11-planner-above-one"),
+        pytest.param("adherence_confidence", -0.01, id="A11-adherence-below-zero"),
+        pytest.param("daily_incomplete_probability", 2.0, id="A11-daily-above-one"),
+        pytest.param("observation_count", -1, id="A11-negative-observations"),
+        pytest.param("evidence.current_invalidated", -1, id="A11-negative-current-count"),
+        pytest.param("evidence.historical_contradicted", -1, id="A11-negative-history-count"),
+        pytest.param("goal_revision", 0, id="A11-zero-revision"),
+        pytest.param("goal_revision", -1, id="A11-negative-revision"),
         ("source_status", STAMP),
     ),
 )
@@ -898,6 +906,14 @@ def test_A12_reference_shape_before_alignment(
         _run(first, baseline=(baseline, replace(invalid, step=2)))
     assert error.value.args == ("reference_invalid",)
     assert error.value.__context__ is None
+
+
+def test_A11_signed_zero_matches_the_empty_plan(monkeypatch: pytest.MonkeyPatch) -> None:
+    case = _sample(monkeypatch, "A05-empty")
+    positive = _clean(case)
+    values: dict[str, JsonValue] = {**case.reference.values, "planner_confidence": -0.0}
+    negative = _clean(case._replace(reference=replace(case.reference, values=values)))
+    assert positive.encoded == negative.encoded
 
 
 def test_A12_valid_scalar_mismatch_is_a_difference(monkeypatch: pytest.MonkeyPatch) -> None:
