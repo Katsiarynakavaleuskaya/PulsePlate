@@ -629,3 +629,43 @@ def test_weekly_planner_runs_off_loop_and_preserves_generation_error(
     assert error["stage"] == "generation"
     assert error["detail"] == error["message"] == "Failed to generate plan"
     assert "synthetic planner failure" not in response.text
+
+
+@pytest.mark.parametrize(
+    ("fiber", "total", "shown", "sum_of_labels"),
+    [(3.76, "15.04", 15.0, 15.2), (1.3504, "5.4016", 5.4, 5.6)],
+)
+def test_four_portions_scale_the_source_fiber_before_display(
+    sources: tuple[FoodDB, RecipeDB], fiber: float, total: str, shown: float, sum_of_labels: float
+) -> None:
+    foods, recipes = sources
+    foods.items["base"].fiber_g = fiber
+    recipe = recipes.recipes[0]
+    single = recipes.scale_portion(recipe, 200, "en")
+    four = recipes.scale_portion(recipe, 800, "en")
+    assert four.macros["fiber_g"] == 4 * single.macros["fiber_g"] == Decimal(total)
+    assert four.meal().macros["fiber_g"] == shown
+    assert 4 * single.meal().macros["fiber_g"] == sum_of_labels
+    assert shown != sum_of_labels
+
+
+def test_same_ingredient_with_distinct_profiles_and_replay(
+    sources: tuple[FoodDB, RecipeDB],
+) -> None:
+    foods, recipes = sources
+    foods.items["base"].micros["K_mg"] = 92.736
+    recipe = replace(recipes.recipes[0], ingredients={"base": 100.0, "trace": 0.64})
+    trace = foods.items["trace"]
+    original = replace(trace, micros={**trace.micros, "K_mg": 38758.0})
+    revised = replace(trace, micros={**trace.micros, "K_mg": 38800.0})
+    week = WeekNutrition()
+    portions = []
+    for profile in (original, revised, original):
+        foods.items["trace"] = profile
+        portions.append(recipes.scale_portion(recipe, 200, "en", week=week))
+    first, second, replay = portions
+    assert first.micros["K_mg"] == Decimal("340.7872")
+    assert second.micros["K_mg"] == Decimal("341.056")
+    assert second.micros["K_mg"] - first.micros["K_mg"] == Decimal("0.2688")
+    assert [portion.meal().micros["K_mg"] for portion in portions] == [340.8, 341.1, 340.8]
+    assert replay == first
