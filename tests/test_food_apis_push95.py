@@ -67,34 +67,6 @@ def test_usda_common_foods_database():
         loop.close()
 
 
-def test_unified_db_common_cache_error_and_save_error(tmp_path: Path):
-    from core.food_apis.unified_db import UnifiedFoodDatabase
-
-    cache_dir = tmp_path / "cdb"
-    cache_dir.mkdir(parents=True, exist_ok=True)
-    # Write broken cache file to trigger load error (202-203)
-    (cache_dir / "common_foods.json").write_text("{ broken json")
-
-    db = UnifiedFoodDatabase(str(cache_dir))
-
-    async def _search_food(q):
-        return []
-
-    loop = asyncio.new_event_loop()
-    try:
-        # Patch search to avoid network and patch open to fail on save (252-253)
-        with (
-            patch.object(db, "search_food", _search_food),
-            patch("core.food_apis.unified_db.asyncio.sleep", new=AsyncMock()),
-            patch("builtins.open", side_effect=OSError("fail")),
-        ):
-            res = loop.run_until_complete(db.get_common_foods_database())
-        assert isinstance(res, dict)
-    finally:
-        loop.run_until_complete(db.close())
-        loop.close()
-
-
 def test_unified_search_foods_unified(tmp_path: Path):
     from core.food_apis.unified_db import search_foods_unified
 
@@ -191,61 +163,3 @@ def test_update_manager_more_edges(tmp_path: Path):
 
     loop.run_until_complete(m.close())
     loop.close()
-
-
-def test_scheduler_remaining_edges(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    import core.food_apis.scheduler as sched_mod
-    from core.food_apis.scheduler import (
-        DatabaseUpdateScheduler,
-        start_background_updates,
-        stop_background_updates,
-    )
-
-    # 109-110: ensure CancelledError branch by cancelling a sleeping task
-    loop = asyncio.new_event_loop()
-    try:
-        s = DatabaseUpdateScheduler(update_interval_hours=0)
-        # Replace background task with a long sleep so cancel triggers CancelledError
-        s.is_running = True
-        s._update_task = loop.create_task(asyncio.sleep(3600))  # type: ignore[attr-defined]
-        loop.run_until_complete(s.stop())
-
-        # 164-165: _run_update_check exception path
-        s2 = DatabaseUpdateScheduler(update_interval_hours=0)
-        s2.update_manager.versions_file = tmp_path / "database_versions.json"
-        s2.update_manager.versions = {}
-        try:
-            s2.update_manager.check_for_updates = AsyncMock(side_effect=RuntimeError("x"))
-            loop.run_until_complete(s2._run_update_check())
-            s2.update_manager.check_for_updates.assert_awaited_once()
-
-            # 186-188: _run_source_update exception path
-            s2.update_manager.update_database = AsyncMock(side_effect=RuntimeError("x"))
-            loop.run_until_complete(s2._run_source_update("usda"))
-            s2.update_manager.update_database.assert_awaited_once_with("usda")
-        finally:
-            loop.run_until_complete(s2.update_manager.close())
-
-        # 278-281: start_background_updates hitting start
-        class _Sched:
-            def __init__(self):
-                self.is_running = False
-
-            async def start(self):
-                self.is_running = True
-
-        with patch.object(sched_mod, "get_update_scheduler", new=AsyncMock(return_value=_Sched())):
-            loop.run_until_complete(start_background_updates(update_interval_hours=2))
-
-        # 290-292: stop_background_updates path
-        class _Sched2:
-            def __init__(self):
-                self.is_running = True
-
-            async def stop(self):
-                self.is_running = False
-
-        monkeypatch.setattr(sched_mod, "_scheduler_instance", _Sched2())
-        loop.run_until_complete(stop_background_updates())
-    finally:
-        loop.close()

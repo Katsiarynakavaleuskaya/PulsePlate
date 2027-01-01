@@ -4,6 +4,7 @@ Comprehensive tests for core/auto_repair.py module to boost coverage to 97%.
 
 from copy import deepcopy
 from dataclasses import replace
+from functools import partial
 import json
 import math
 from pathlib import Path
@@ -31,6 +32,7 @@ from core.menu_engine import (
     DayMenu,
     FoodItem,
     MAX_INGREDIENTS_PER_MEAL,
+    Recipe,
     WeekMenu,
     _calculate_day_nutrients,
     _get_default_food_db,
@@ -42,6 +44,7 @@ from core.menu_engine import (
 from core.targets import MicronutrientTargets, NutritionTargets
 from core.targets import ActivityTargets, MacroTargets, MicroTargets, UserProfile
 from core.food_apis.unified_db import get_cached_common_foods_snapshot
+from tests.helpers.fast_update_stubs import make_common_foods_envelope
 
 
 def _nutrition_targets() -> NutritionTargets:
@@ -654,6 +657,34 @@ class TestAutoRepairComprehensive:
         assert result.changes_made == []
         assert "Mock" not in str(result.repaired_plan)
 
+    def test_recipe_projection_preserves_distinct_variants_without_aliases(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        envelope = make_common_foods_envelope()
+        variants = (
+            "milk_2pct_with_added_vitamins_a_d",
+            "milk_2pct_without_added_vitamins_a_d",
+            "lentils_boiled_with_salt",
+            "lentils_boiled_without_salt",
+            "black_beans_boiled_with_salt",
+            "black_beans_boiled_without_salt",
+        )
+        for density, key in enumerate(variants, start=1):
+            row = envelope["items"][key]
+            row["nutrients_per_100g"]["protein_g"] = float(density)
+            row["nutrition_inputs"][0]["nutrients"]["protein_g"] = float(density)
+        accepted = unified_db_module.UnifiedFoodDatabase._validate_common_foods_envelope(envelope)
+        monkeypatch.setattr("core.menu_engine.get_cached_common_foods_snapshot", lambda: accepted)
+        projected = _get_default_food_db()
+        assert len(projected) == 23
+        assert not {"milk", "lentils", "black_beans"}.intersection(projected)
+        assert set(projected) == set(accepted)
+        for key in projected:
+            assert projected[key].name == accepted[key].name
+        for density, key in enumerate(variants, start=1):
+            recipe = Recipe("Choice", {key: 50.0}, 2, 5, "easy", [], [])
+            assert recipe.calculate_nutrients_per_serving(projected) == {"protein_g": density / 4}
+
     def test_cached_common_food_snapshot_is_read_only_and_fail_closed(
         self,
         monkeypatch: pytest.MonkeyPatch,
@@ -688,21 +719,24 @@ class TestAutoRepairComprehensive:
             "cost_per_100g": 1.0,
             "tags": ["VEG"],
             "availability_regions": ["BY"],
-            "source": "cached-test",
-            "source_id": "lentils-1",
+            "category": None,
+            "source": "USDA FoodData Central",
+            "source_id": "172421",
             "nutrition_inputs": [
                 {
-                    "source": "estimate",
-                    "record_id": "lentils-1",
+                    "source": "usda",
+                    "record_id": "172421",
+                    "version_ref": "2019-04-01",
+                    "raw_payload": {"data_type": "SR Legacy"},
                     "nutrients": deepcopy(valid_nutrients),
                 }
             ],
-            "nutrition_provenance": {nutrient: "estimate" for nutrient in valid_nutrients},
-            "nutrition_nutrient_confidence": {nutrient: 0.4 for nutrient in valid_nutrients},
-            "nutrition_confidence": 0.4,
+            "nutrition_provenance": {nutrient: "usda" for nutrient in valid_nutrients},
+            "nutrition_nutrient_confidence": {nutrient: 0.7 for nutrient in valid_nutrients},
+            "nutrition_confidence": 0.7,
         }
         cache_file.write_text(
-            json.dumps({"lentils": valid_row}),
+            json.dumps(make_common_foods_envelope(lentils_boiled_without_salt=valid_row)),
             encoding="utf-8",
         )
         configured_instance = SimpleNamespace(cache_dir=cache_dir)
@@ -713,16 +747,19 @@ class TestAutoRepairComprehensive:
         )
 
         first = get_cached_common_foods_snapshot()
-        first["lentils"].nutrients_per_100g["iron_mg"] = 999.0
+        assert set(first) == set(unified_db_module.COMMON_FOODS_MANIFEST)
+        first["lentils_boiled_without_salt"].nutrients_per_100g["iron_mg"] = 999.0
         second = get_cached_common_foods_snapshot()
-        assert second["lentils"].nutrients_per_100g["iron_mg"] == 3.3
+        assert second["lentils_boiled_without_salt"].nutrients_per_100g["iron_mg"] == 3.3
         assert unified_db_module._unified_db_instance is configured_instance
 
         cache_file.write_text("{", encoding="utf-8")
         assert get_cached_common_foods_snapshot() == {}
         cache_file.write_text("[]", encoding="utf-8")
         assert get_cached_common_foods_snapshot() == {}
-        cache_file.write_text('{"lentils": {"name": "broken"}}', encoding="utf-8")
+        cache_file.write_text(
+            '{"lentils_boiled_without_salt": {"name": "broken"}}', encoding="utf-8"
+        )
         assert get_cached_common_foods_snapshot() == {}
 
         invalid_rows = []
@@ -749,11 +786,13 @@ class TestAutoRepairComprehensive:
             invalid_rows.append(row)
         invalid_rows.append(["not-an-object"])
 
-        cache_file.write_text(json.dumps({"": valid_row}), encoding="utf-8")
+        bad_key = make_common_foods_envelope(lentils_boiled_without_salt=valid_row)
+        bad_key["items"][""] = bad_key["items"].pop("lentils_boiled_without_salt")
+        cache_file.write_text(json.dumps(bad_key), encoding="utf-8")
         assert get_cached_common_foods_snapshot() == {}
         for invalid_row in invalid_rows:
             cache_file.write_text(
-                json.dumps({"lentils": invalid_row}),
+                json.dumps(make_common_foods_envelope(lentils_boiled_without_salt=invalid_row)),
                 encoding="utf-8",
             )
             assert get_cached_common_foods_snapshot() == {}
@@ -761,7 +800,7 @@ class TestAutoRepairComprehensive:
     def test_known_remaining_gaps_and_wire_metadata_are_preserved(self) -> None:
         """Report governed changes while preserving metadata and opaque meal evidence."""
         lentils = _food_item(
-            "Lentils",
+            "Boiled lentils without salt",
             {
                 "iron_mg": 3.3,
                 "folate_ug": 180.0,
@@ -814,9 +853,11 @@ class TestAutoRepairComprehensive:
             ],
         }
         wire_snapshot = deepcopy(wire_plan)
+        # This fixture represents a confirmed choice, not a default for the lentils group.
+        selected_foods = {"lentils_boiled_without_salt": lentils}
         with patch(
-            "core.menu_engine.get_cached_common_foods_snapshot",
-            return_value={"lentils": lentils},
+            "core.auto_repair.repair_week_plan",
+            new=partial(repair_canonical_week_plan, food_db=selected_foods),
         ):
             result = AutoRepairEngine(max_iterations=1).auto_repair_week_plan(
                 wire_plan,
@@ -832,6 +873,7 @@ class TestAutoRepairComprehensive:
         }
         repaired_plan = result.repaired_plan
         repaired_meal = repaired_plan["days"][0]["meals"][0]
+        assert repaired_meal["ingredients"][-1]["name"] == "Boiled lentils without salt"
         assert set(repaired_meal["nutrients"]) == set(governed_evidence)
         assert repaired_meal["nutrients"]["opaque_client_metric"] == 5.0
         assert set(result.changes_made[0]["nutrient_contributions"]) == {

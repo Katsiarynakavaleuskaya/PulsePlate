@@ -478,20 +478,56 @@ class TestUnifiedFoodDatabaseSearch:
         assert len(results) == 1
         assert results[0].source == "Open Food Facts"
 
+    @pytest.mark.parametrize("unavailable", [False, True])
+    def test_off_fallback_does_not_stick_to_usda(
+        self,
+        temp_cache_dir: str,
+        mock_usda_client: AsyncMock,
+        mock_off_client: AsyncMock,
+        unavailable: bool,
+    ) -> None:
+        db = UnifiedFoodDatabase(cache_dir=temp_cache_dir)
+        success = mock_usda_client.search_foods.return_value
+        failure = RuntimeError("offline") if unavailable else []
+        mock_usda_client.search_foods.side_effect = [failure, failure, success]
+        db.usda_client = mock_usda_client
+        db.off_client = mock_off_client
+
+        for _ in range(2):
+            assert asyncio.run(db.search_food("fixture"))[0].source == "Open Food Facts"
+            assert "search_fixture" not in db._memory_cache
+        assert mock_usda_client.search_foods.await_count == 2
+        fresh = UnifiedFoodDatabase(cache_dir=temp_cache_dir)
+        fresh.usda_client = mock_usda_client
+        fresh.off_client = None
+        assert asyncio.run(fresh.search_food("fixture"))[0].source_id == "12345"
+        assert mock_usda_client.search_foods.await_count == 3
+
+    def test_unknown_sources_cannot_read_another_namespace(
+        self,
+        temp_cache_dir: str,
+        mock_usda_client: AsyncMock,
+        mock_off_client: AsyncMock,
+    ) -> None:
+        db = UnifiedFoodDatabase(cache_dir=temp_cache_dir)
+        db.usda_client = mock_usda_client
+        db.off_client = mock_off_client
+        assert asyncio.run(db.search_food("apple"))
+        assert asyncio.run(db.get_food_by_id("search", "apple")) is None
+        assert asyncio.run(db.search_food("apple", prefer_source="unknown")) == []
+        assert asyncio.run(db.get_food_by_id("usda", "777")) is None
+        assert asyncio.run(db.get_food_by_id("openfoodfacts", "777")) is None
+        assert "usda_777" not in db._memory_cache
+        assert "openfoodfacts_777" not in db._memory_cache
+
     def test_search_food_cached_result(self, temp_cache_dir: str) -> None:
         """Test search returns cached result."""
         db = UnifiedFoodDatabase(cache_dir=temp_cache_dir)
         db.off_client = None
 
         # Add cached item
-        cached_item = UnifiedFoodItem(
-            name="Cached Food",
-            nutrients_per_100g={"calories": 100.0},
-            cost_per_100g=1.0,
-            tags=["test"],
-            availability_regions=["US"],
-            source="Cache",
-            source_id="cached",
+        cached_item = UnifiedFoodItem.from_usda_item(
+            USDAFoodItem(123, "Cached Food", None, {"protein_g": 23.0}, "Foundation", None)
         )
 
         cache_key = "search_cached food"
@@ -501,7 +537,7 @@ class TestUnifiedFoodDatabaseSearch:
 
         assert len(results) == 1
         assert results[0].name == "Cached Food"
-        assert results[0].source == "Cache"
+        assert results[0].source == "USDA FoodData Central"
 
     def test_search_food_no_results(self, temp_cache_dir: str) -> None:
         """Test search with no results from any source."""
@@ -584,7 +620,9 @@ class TestUnifiedFoodDatabaseSearch:
         results = asyncio.run(db.search_food("plain usda merge skip", prefer_source="usda"))
         assert len(results) == 1
         assert results[0].source == "USDA FoodData Central"
-        assert "skipping USDA+OFF" in caplog.text
+        assert "Unified DB enrichment failed; category=RuntimeError" in caplog.text
+        assert "off unavailable" not in caplog.text
+        assert "plain usda merge skip" not in caplog.text
         assert "search_plain usda merge skip" not in db._memory_cache  # noqa: SLF001
 
         off_item = MagicMock()
@@ -677,24 +715,18 @@ class TestUnifiedFoodDatabaseGetById:
         db = UnifiedFoodDatabase(cache_dir=temp_cache_dir)
 
         # Add cached item
-        cached_item = UnifiedFoodItem(
-            name="Cached Food",
-            nutrients_per_100g={"calories": 100.0},
-            cost_per_100g=1.0,
-            tags=["test"],
-            availability_regions=["US"],
-            source="Cache",
-            source_id="cached123",
+        cached_item = UnifiedFoodItem.from_usda_item(
+            USDAFoodItem(123, "Cached Food", None, {"protein_g": 23.0}, "Foundation", None)
         )
 
-        cache_key = "usda_cached123"
+        cache_key = "usda_123"
         db._memory_cache[cache_key] = cached_item
 
-        result = asyncio.run(db.get_food_by_id("usda", "cached123"))
+        result = asyncio.run(db.get_food_by_id("usda", "123"))
 
         assert result is not None
         assert result.name == "Cached Food"
-        assert result.source == "Cache"
+        assert result.source == "USDA FoodData Central"
 
     def test_get_food_by_id_invalid_usda_id(self, temp_cache_dir: str) -> None:
         """Test getting USDA food with invalid ID."""

@@ -5,11 +5,15 @@ RU: Тесты для клиента Open Food Facts.
 EN: Tests for Open Food Facts client.
 """
 
+import asyncio
+import logging
 from unittest.mock import AsyncMock, MagicMock, patch
 
+import httpx
 import pytest
 
 from core.food_apis.openfoodfacts_client import OFFClient, OFFFoodItem
+from core.food_apis.usda_client import USDAClient
 
 
 class TestOFFClient:
@@ -137,11 +141,80 @@ class TestOFFClient:
         assert item.product_name == "Test Product"
         assert "protein_g" in item.nutrients_per_100g
         assert item.nutrients_per_100g["protein_g"] == 10.0
-        assert item.nutrition_inputs[0]["source"] == "estimate"
+        assert item.nutrition_inputs[0]["source"] == "off"
+        assert item.nutrition_inputs[0]["version_ref"] is None
         assert item.nutrition_provenance["protein_g"] == "estimate"
         assert item.nutrition_nutrient_confidence["protein_g"] == pytest.approx(0.4)
         assert 0.0 <= item.nutrition_confidence <= 1.0
         assert "VEGAN" in item._generate_tags()
+
+    def test_parse_product_item_rejects_boolean_nutrient_scalars(self) -> None:
+        """Boolean OFF fields are neither nutrients nor retained raw scalar evidence."""
+        item = self.client._parse_product_item(
+            {
+                "code": "boolean-scalars",
+                "product_name": "Boolean Scalars",
+                "nutriments": {
+                    "proteins_100g": True,
+                    "fat_100g": 5.0,
+                    "unknown_boolean_flag": False,
+                    "unknown_numeric_value": 3,
+                    "unknown_text_value": "trace",
+                },
+            }
+        )
+
+        assert item is not None
+        assert "protein_g" not in item.nutrients_per_100g
+        assert item.nutrients_per_100g["fat_g"] == 5.0
+        raw_payload = item.nutrition_inputs[0]["raw_payload"]
+        assert isinstance(raw_payload, dict)
+        assert "proteins_100g" not in raw_payload
+        assert "unknown_boolean_flag" not in raw_payload
+        assert raw_payload["unknown_numeric_value"] == 3
+        assert raw_payload["unknown_text_value"] == "trace"
+
+    def test_parse_product_item_omits_non_finite_numeric_evidence(self) -> None:
+        item = self.client._parse_product_item(
+            {
+                "code": "non-finite-scalars",
+                "product_name": "Non-finite Scalars",
+                "nutriments": {
+                    "proteins_100g": float("nan"),
+                    "fat_100g": float("inf"),
+                    "carbohydrates_100g": float("-inf"),
+                    "energy-kcal_100g": 150.0,
+                    "unknown_nan": float("nan"),
+                    "unknown_positive_infinity": float("inf"),
+                    "unknown_negative_infinity": float("-inf"),
+                    "unknown_none": None,
+                    "unknown_text": "trace",
+                    "unknown_integer": 3,
+                    "unknown_overflow": 10**400,
+                    "fiber_100g": 10**400,
+                    "unknown_float": 2.5,
+                },
+            }
+        )
+
+        assert item is not None
+        assert item.nutrients_per_100g == {"kcal": 150.0}
+        nutrition_input = item.nutrition_inputs[0]
+        assert nutrition_input["nutrients"] == {"kcal": 150.0}
+        raw_payload = nutrition_input["raw_payload"]
+        assert isinstance(raw_payload, dict)
+        assert "proteins_100g" not in raw_payload
+        assert "fat_100g" not in raw_payload
+        assert "carbohydrates_100g" not in raw_payload
+        assert "unknown_nan" not in raw_payload
+        assert "unknown_positive_infinity" not in raw_payload
+        assert "unknown_negative_infinity" not in raw_payload
+        assert raw_payload["unknown_none"] is None
+        assert raw_payload["unknown_text"] == "trace"
+        assert raw_payload["unknown_integer"] == 3
+        assert "unknown_overflow" not in raw_payload
+        assert "fiber_100g" not in raw_payload
+        assert raw_payload["unknown_float"] == 2.5
 
     def test_parse_product_item_missing_data(self):
         """Test parsing with missing required data."""
@@ -252,8 +325,7 @@ class TestOFFClient:
         tags = item._generate_tags()
         assert "LOW_COST" in tags
 
-    @pytest.mark.asyncio
-    async def test_search_products_success(self):
+    def test_search_products_success(self) -> None:
         """Test search products functionality with successful response."""
         # Mock the HTTP client
         with patch("httpx.AsyncClient.get") as mock_get:
@@ -274,24 +346,131 @@ class TestOFFClient:
             mock_get.return_value = mock_response
 
             # Test search
-            results = await self.client.search_products("test")
+            results = asyncio.run(self.client.search_products("test"))
             assert len(results) == 1
             assert results[0].code == "12345"
             assert results[0].product_name == "Test Product"
 
-    @pytest.mark.asyncio
-    async def test_search_products_error(self) -> None:
+    def test_search_products_error(self) -> None:
         """Test search products functionality with error response."""
         # Mock the HTTP client to raise an exception
         with patch("httpx.AsyncClient.get") as mock_get:
             mock_get.side_effect = Exception("Network error")
 
             # Test search
-            results = await self.client.search_products("test")
+            results = asyncio.run(self.client.search_products("test"))
             assert len(results) == 0
 
-    @pytest.mark.asyncio
-    async def test_search_products_filters_invalid_items(self) -> None:
+    def test_concrete_logging_sinks_are_secret_safe(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        caplog: pytest.LogCaptureFixture,
+    ) -> None:
+        """Concrete OFF operations log only stable labels, counts, and categories."""
+        query_marker = "off-query-marker-bd17"
+        barcode_marker = "off-barcode-marker-7259"
+        body_marker = "off-body-marker-70a4"
+        exception_marker = "off-exception-marker-9e13"
+        credential_url_marker = "https://off-credential-url-marker.invalid/private"
+        token_marker = "off-token-marker-6c02"
+        exception_text = (
+            f"{exception_marker} {credential_url_marker}?token={token_marker} "
+            f"body={body_marker} barcode={barcode_marker}"
+        )
+        monkeypatch.setattr(self.client, "BASE_URL", credential_url_marker)
+
+        response = MagicMock()
+        response.raise_for_status.return_value = None
+        response.json.return_value = {
+            "products": [
+                {
+                    "code": barcode_marker,
+                    "product_name": body_marker,
+                    "nutriments": {"proteins_100g": 10.0},
+                }
+            ]
+        }
+        request_get = AsyncMock(return_value=response)
+        close_http = AsyncMock()
+        monkeypatch.setattr(self.client.client, "get", request_get)
+        monkeypatch.setattr(self.client.client, "aclose", close_http)
+        caplog.set_level(logging.DEBUG, logger="core.food_apis.openfoodfacts_client")
+
+        async def exercise_logging_paths() -> None:
+            results = await self.client.search_products(query_marker, page_size=1)
+            assert len(results) == 1
+
+            request_get.side_effect = RuntimeError(exception_text)
+            assert await self.client.get_product_details(barcode_marker) is None
+
+            assert (
+                self.client._parse_product_item(
+                    {
+                        "code": barcode_marker,
+                        "product_name": body_marker,
+                        "nutriments": body_marker,
+                    }
+                )
+                is None
+            )
+
+            batch_lookup = AsyncMock(side_effect=[RuntimeError(exception_text), None])
+            monkeypatch.setattr(self.client, "get_product_details", batch_lookup)
+            assert await self.client.get_multiple_products([barcode_marker, token_marker]) == []
+
+            close_http.side_effect = RuntimeError(f"event loop is closed; {exception_text}")
+            await self.client.close()
+
+        asyncio.run(exercise_logging_paths())
+
+        client_records = [
+            record
+            for record in caplog.records
+            if record.name == "core.food_apis.openfoodfacts_client"
+        ]
+        rendered_messages = [record.getMessage() for record in client_records]
+        assert (
+            "OFF request succeeded; operation=search_products; result_count=1" in rendered_messages
+        )
+        assert (
+            "OFF request failed; operation=get_product_details; category=RuntimeError"
+            in rendered_messages
+        )
+        assert (
+            "OFF item parse failed; operation=parse_product_item; category=TypeError"
+            in rendered_messages
+        )
+        assert (
+            "OFF batch item failed; operation=get_multiple_products; category=RuntimeError"
+            in rendered_messages
+        )
+        assert (
+            "OFF batch completed; operation=get_multiple_products; result_count=0; batch_count=2"
+            in rendered_messages
+        )
+        assert "OFF close suppressed; operation=close; category=RuntimeError" in rendered_messages
+
+        sensitive_markers = (
+            query_marker,
+            barcode_marker,
+            body_marker,
+            exception_marker,
+            credential_url_marker,
+            token_marker,
+        )
+        rendered_args = "\n".join(repr(record.args) for record in client_records)
+        for marker in sensitive_markers:
+            assert marker not in caplog.text
+            assert marker not in rendered_args
+        failure_records = [
+            record
+            for record in client_records
+            if " failed; " in record.getMessage() or " suppressed; " in record.getMessage()
+        ]
+        assert len(failure_records) == 4
+        assert all(record.exc_info is None for record in failure_records)
+
+    def test_search_products_filters_invalid_items(self) -> None:
         """search_products should skip items that fail parsing (food_item is None)."""
         with patch("httpx.AsyncClient.get") as mock_get:
             mock_response = MagicMock()
@@ -300,11 +479,10 @@ class TestOFFClient:
             mock_response.json = MagicMock(return_value={"products": [{"product_name": ""}]})
             mock_get.return_value = mock_response
 
-            results = await self.client.search_products("test")
+            results = asyncio.run(self.client.search_products("test"))
             assert results == []
 
-    @pytest.mark.asyncio
-    async def test_get_product_details_success(self) -> None:
+    def test_get_product_details_success(self) -> None:
         """Test get product details functionality with successful response."""
         # Mock the HTTP client
         with patch("httpx.AsyncClient.get") as mock_get:
@@ -324,13 +502,12 @@ class TestOFFClient:
             mock_get.return_value = mock_response
 
             # Test get product details
-            result = await self.client.get_product_details("12345")
+            result = asyncio.run(self.client.get_product_details("12345"))
             assert result is not None
             assert result.code == "12345"
             assert result.product_name == "Test Product"
 
-    @pytest.mark.asyncio
-    async def test_get_product_details_not_found(self) -> None:
+    def test_get_product_details_not_found(self) -> None:
         """Test get product details when product not found."""
         # Mock the HTTP client
         with patch("httpx.AsyncClient.get") as mock_get:
@@ -341,22 +518,20 @@ class TestOFFClient:
             mock_get.return_value = mock_response
 
             # Test get product details
-            result = await self.client.get_product_details("99999")
+            result = asyncio.run(self.client.get_product_details("99999"))
             assert result is None
 
-    @pytest.mark.asyncio
-    async def test_get_product_details_error(self) -> None:
+    def test_get_product_details_error(self) -> None:
         """Test get product details functionality with error response."""
         # Mock the HTTP client to raise an exception
         with patch("httpx.AsyncClient.get") as mock_get:
             mock_get.side_effect = Exception("Network error")
 
             # Test get product details
-            result = await self.client.get_product_details("12345")
+            result = asyncio.run(self.client.get_product_details("12345"))
             assert result is None
 
-    @pytest.mark.asyncio
-    async def test_get_multiple_products(self) -> None:
+    def test_get_multiple_products(self) -> None:
         """Test get multiple products functionality."""
         # Mock the get_product_details method
         with patch.object(self.client, "get_product_details") as mock_get_details:
@@ -391,18 +566,17 @@ class TestOFFClient:
             ]
 
             # Test get multiple products
-            results = await self.client.get_multiple_products(["1", "2"])
+            results = asyncio.run(self.client.get_multiple_products(["1", "2"]))
             assert len(results) == 2
             assert results[0].code == "1"
             assert results[1].code == "2"
 
-    @pytest.mark.asyncio
-    async def test_close_client(self) -> None:
+    def test_close_client(self) -> None:
         """Test closing the HTTP client."""
         # Mock the HTTP client
         with patch.object(self.client.client, "aclose") as mock_aclose:
             # Test close
-            await self.client.close()
+            asyncio.run(self.client.close())
             mock_aclose.assert_called_once()
 
     def test_parse_product_item_error_handling(self):
@@ -417,3 +591,190 @@ class TestOFFClient:
         # Should return None when an exception occurs
         item = self.client._parse_product_item(invalid_data)
         assert item is None
+
+
+def test_usda_logging_sinks_are_secret_safe(
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Concrete USDA operations log only stable labels, counts, and categories."""
+    query_marker = "usda-query-marker-9f31"
+    identifier = 918273645546372819
+    identifier_marker = str(identifier)
+    body_marker = "usda-body-marker-01ce"
+    exception_marker = "usda-exception-marker-a720"
+    credential_url_marker = "https://usda-credential-url-marker.invalid/private"
+    token_marker = "usda-token-marker-b44d"
+    exception_text = (
+        f"{exception_marker} {credential_url_marker}?api_key={token_marker} "
+        f"body={body_marker} id={identifier_marker}"
+    )
+    client = USDAClient(api_key=token_marker)
+    # Exercise production diagnostics on the canonical endpoint with mocked transport.
+    monkeypatch.setattr("core.food_apis.usda_client.is_test_runtime", lambda: False)
+
+    response = MagicMock()
+    response.raise_for_status.return_value = None
+    response.json.return_value = {
+        "foods": [
+            {
+                "fdcId": identifier,
+                "description": body_marker,
+                "dataType": "Foundation",
+                "foodNutrients": [
+                    {"nutrientId": 1003, "value": 10.0},
+                    {"nutrientId": 1004, "value": 5.0},
+                    {"nutrientId": 1005, "value": 2.0},
+                ],
+            }
+        ]
+    }
+    request_get = AsyncMock(side_effect=RuntimeError(exception_text))
+    request_post = AsyncMock(side_effect=[response, LookupError(exception_text)])
+    real_close = client.client.aclose
+    close_http = AsyncMock()
+    monkeypatch.setattr(client.client, "get", request_get)
+    monkeypatch.setattr(client.client, "post", request_post)
+    monkeypatch.setattr(client.client, "aclose", close_http)
+    caplog.set_level(logging.DEBUG, logger="core.food_apis.usda_client")
+
+    async def exercise_logging_paths() -> None:
+        results = await client.search_foods(query_marker, page_size=1)
+        assert len(results) == 1
+
+        request_post.assert_awaited_once()
+        search = request_post.await_args_list[0]
+        assert search.args == (f"{client.BASE_URL}/foods/search",)
+        assert search.kwargs["json"]["query"] == query_marker
+        assert search.kwargs["headers"] == {"X-Api-Key": token_marker}
+        assert "params" not in search.kwargs
+
+        assert await client.get_food_details(identifier) is None
+        request_get.assert_awaited_once_with(
+            f"{client.BASE_URL}/food/{identifier}", headers={"X-Api-Key": token_marker}
+        )
+
+        assert (
+            client._parse_food_item(
+                {
+                    "fdcId": identifier,
+                    "description": body_marker,
+                    "foodNutrients": [
+                        {"nutrientId": 1003, "value": body_marker},
+                    ],
+                }
+            )
+            is None
+        )
+
+        assert await client.get_multiple_foods([identifier, identifier + 1]) == []
+        assert request_post.await_count == 2
+        batch = request_post.await_args_list[1]
+        assert batch.args == (f"{client.BASE_URL}/foods",)
+        assert batch.kwargs["json"]["fdcIds"] == [identifier, identifier + 1]
+        assert batch.kwargs["headers"] == {"X-Api-Key": token_marker}
+        assert "params" not in batch.kwargs
+
+        close_http.side_effect = RuntimeError(f"event loop is closed; {exception_text}")
+        await client.close()
+        close_http.assert_awaited_once_with()
+
+    try:
+        asyncio.run(exercise_logging_paths())
+    finally:
+        asyncio.run(real_close())
+
+    client_records = [
+        record for record in caplog.records if record.name == "core.food_apis.usda_client"
+    ]
+    rendered_messages = [record.getMessage() for record in client_records]
+    assert "USDA request succeeded; operation=search_foods; result_count=1" in rendered_messages
+    assert (
+        "USDA request failed; operation=USDA food details; category=RuntimeError"
+        in rendered_messages
+    )
+    assert (
+        "USDA item parse failed; operation=parse_food_item; category=InvalidOperation"
+        in rendered_messages
+    )
+    assert (
+        "USDA request failed; operation=USDA multiple foods; category=LookupError"
+        in rendered_messages
+    )
+    closed_message = "RuntimeError during USDA client close (event loop closed)"
+    assert closed_message in rendered_messages
+
+    sensitive_markers = (
+        query_marker,
+        identifier_marker,
+        body_marker,
+        exception_marker,
+        credential_url_marker,
+        token_marker,
+    )
+    rendered_args = "\n".join(repr(record.args) for record in client_records)
+    for marker in sensitive_markers:
+        assert marker not in caplog.text
+        assert marker not in rendered_args
+    failure_records = [
+        record
+        for record in client_records
+        if " failed; " in record.getMessage() or record.getMessage() == closed_message
+    ]
+    assert len(failure_records) == 4
+    assert all(record.exc_info is None for record in failure_records)
+
+
+def test_food_requests_keep_transport_diagnostics_private(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    query = "private-query-2468"
+    barcode = "private-barcode-1357"
+    fdc_id = 873456212
+    marker = "private-reason-1024"
+    base = "https://testserver"
+    monkeypatch.setattr("core.food_apis.usda_client._FDC_BASE_URL", base)
+    monkeypatch.setattr(USDAClient, "BASE_URL", base)
+    monkeypatch.setattr(OFFClient, "BASE_URL", base)
+    caplog.set_level(logging.DEBUG)
+    caplog.set_level(logging.INFO, logger="httpx")
+    caplog.set_level(logging.DEBUG, logger="httpcore.http11")
+    seen: list[str] = []
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        seen.append(str(request.url))
+        logging.getLogger("httpcore.http11").debug("private-header-127")
+        return httpx.Response(
+            200, json={"status": 0}, extensions={"reason_phrase": marker.encode()}
+        )
+
+    async def exercise() -> None:
+        off = OFFClient()
+        usda = USDAClient(api_key="synthetic-test-key")
+        await off.close()
+        await usda.close()
+        async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as client:
+            off.client = client
+            usda.client = client
+            assert await off.search_products(query) == []
+            assert await off.get_product_details(barcode) is None
+            assert await usda.get_food_details(fdc_id) is None
+            assert await usda.search_foods(query) == []
+            assert await usda.get_multiple_foods([fdc_id]) == []
+            logging.getLogger("httpx").info("outside-food-request")
+            logging.getLogger("httpcore.http11").debug("outside-transport")
+
+    asyncio.run(exercise())
+    assert len(seen) == 5
+    assert query in seen[0] and barcode in seen[1] and str(fdc_id) in seen[2]
+    assert "outside-food-request" in caplog.text
+    assert "outside-transport" in caplog.text
+    for private in (
+        query,
+        barcode,
+        str(fdc_id),
+        marker,
+        "private-header-127",
+        "synthetic-test-key",
+    ):
+        assert private not in caplog.text

@@ -7,30 +7,14 @@ import asyncio
 import json
 import os
 import tempfile
-from collections.abc import Callable, Coroutine
 from dataclasses import asdict
 from datetime import datetime, timedelta, timezone
-from functools import wraps
 from pathlib import Path
-from typing import ParamSpec, TypeVar
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
-_P = ParamSpec("_P")
-_T = TypeVar("_T")
-
-
-def _sync_async_test(
-    test_function: Callable[_P, Coroutine[object, object, _T]],
-) -> Callable[_P, _T]:
-    """Run one coroutine test in its own function-scoped event loop."""
-
-    @wraps(test_function)
-    def wrapped(*args: _P.args, **kwargs: _P.kwargs) -> _T:
-        return asyncio.run(test_function(*args, **kwargs))
-
-    return wrapped
+from core.food_apis.usda_client import USDAFoodItem
 
 
 @pytest.fixture(autouse=True)
@@ -64,8 +48,7 @@ class TestDatabaseUpdateSchedulerComprehensive:
             scheduler._setup_signal_handlers()
             # Should log warning (we can't easily test logging, but at least it shouldn't crash)
 
-    @_sync_async_test
-    async def test_update_loop_cancelled_error(self):
+    def test_update_loop_cancelled_error(self) -> None:
         """Test update loop handling of CancelledError."""
         from core.food_apis.scheduler import DatabaseUpdateScheduler
 
@@ -86,44 +69,46 @@ class TestDatabaseUpdateSchedulerComprehensive:
             # Mock asyncio.sleep to avoid waiting
             with patch("core.food_apis.scheduler.asyncio.sleep", new_callable=AsyncMock):
                 # Should not crash
-                await scheduler._update_loop()
+                asyncio.run(scheduler._update_loop())
 
-    @_sync_async_test
-    async def test_update_loop_general_exception(self):
+    def test_update_loop_general_exception(self) -> None:
         """Test update loop handling of general exceptions."""
-        from core.food_apis.scheduler import DatabaseUpdateScheduler
 
-        scheduler = DatabaseUpdateScheduler()
-        scheduler.is_running = True
+        async def exercise() -> None:
+            from core.food_apis.scheduler import DatabaseUpdateScheduler
 
-        # Mock datetime.now to return consistent values
-        with patch(
-            "core.food_apis.scheduler.now_utc",
-            return_value=datetime(2023, 1, 1, 12, 0, 0, tzinfo=timezone.utc),
-        ):
-            # Mock _should_check_for_updates to return True
-            scheduler._should_check_for_updates = MagicMock(return_value=True)
+            scheduler = DatabaseUpdateScheduler()
+            scheduler.is_running = True
 
-            # Mock _run_update_check to raise a general exception
-            scheduler._run_update_check = AsyncMock(side_effect=Exception("Test error"))
+            # Mock datetime.now to return consistent values
+            with patch(
+                "core.food_apis.scheduler.now_utc",
+                return_value=datetime(2023, 1, 1, 12, 0, 0, tzinfo=timezone.utc),
+            ):
+                # Mock _should_check_for_updates to return True
+                scheduler._should_check_for_updates = MagicMock(return_value=True)
 
-            # Mock asyncio.sleep to control execution
-            with patch("core.food_apis.scheduler.asyncio.sleep", new_callable=AsyncMock):
-                # Create a task to run the loop
-                loop_task = asyncio.create_task(scheduler._update_loop())
+                # Mock _run_update_check to raise a general exception
+                scheduler._run_update_check = AsyncMock(side_effect=Exception("Test error"))
 
-                # Let it run for a bit
-                await asyncio.sleep(0.1)
+                # Mock asyncio.sleep to control execution
+                with patch("core.food_apis.scheduler.asyncio.sleep", new_callable=AsyncMock):
+                    # Create a task to run the loop
+                    loop_task = asyncio.create_task(scheduler._update_loop())
 
-                # Cancel the task to stop the loop
-                loop_task.cancel()
-                try:
-                    await loop_task
-                except asyncio.CancelledError:
-                    pass
+                    # Let it run for a bit
+                    await asyncio.sleep(0.1)
 
-    @_sync_async_test
-    async def test_run_update_check_exception(self):
+                    # Cancel the task to stop the loop
+                    loop_task.cancel()
+                    try:
+                        await loop_task
+                    except asyncio.CancelledError:
+                        pass
+
+        asyncio.run(exercise())
+
+    def test_run_update_check_exception(self) -> None:
         """Test run_update_check handling of exceptions."""
         from core.food_apis.scheduler import DatabaseUpdateScheduler
 
@@ -133,10 +118,9 @@ class TestDatabaseUpdateSchedulerComprehensive:
         scheduler.update_manager.check_for_updates = AsyncMock(side_effect=Exception("Test error"))
 
         # Should not crash
-        await scheduler._run_update_check()
+        asyncio.run(scheduler._run_update_check())
 
-    @_sync_async_test
-    async def test_run_source_update_exception(self):
+    def test_run_source_update_exception(self) -> None:
         """Test _run_source_update handling of exceptions."""
         from core.food_apis.scheduler import DatabaseUpdateScheduler
 
@@ -146,7 +130,7 @@ class TestDatabaseUpdateSchedulerComprehensive:
         scheduler.update_manager.update_database = AsyncMock(side_effect=Exception("Test error"))
 
         # Should handle the exception gracefully
-        await scheduler._run_source_update("test_source")
+        asyncio.run(scheduler._run_source_update("test_source"))
 
         # Should increment retry count
         assert scheduler.retry_counts.get("test_source", 0) == 1
@@ -212,8 +196,7 @@ class TestDatabaseUpdateSchedulerComprehensive:
         # Should not crash
         scheduler._on_update_complete(failure_result)
 
-    @_sync_async_test
-    async def test_force_update_specific_source(self):
+    def test_force_update_specific_source(self) -> None:
         """Test force_update with specific source."""
         from core.food_apis.scheduler import DatabaseUpdateScheduler
         from core.food_apis.update_manager import UpdateResult
@@ -235,13 +218,12 @@ class TestDatabaseUpdateSchedulerComprehensive:
         scheduler.update_manager.update_database = AsyncMock(return_value=mock_result)
 
         # Test with specific source
-        results = await scheduler.force_update("test_source")
+        results = asyncio.run(scheduler.force_update("test_source"))
 
         assert "test_source" in results
         assert results["test_source"].success is True
 
-    @_sync_async_test
-    async def test_force_update_all_sources(self):
+    def test_force_update_all_sources(self) -> None:
         """Test force_update with all sources."""
         from core.food_apis.scheduler import DatabaseUpdateScheduler
         from core.food_apis.update_manager import UpdateResult
@@ -266,7 +248,7 @@ class TestDatabaseUpdateSchedulerComprehensive:
         scheduler.update_manager.update_database = AsyncMock(return_value=mock_result)
 
         # Test with all sources
-        results = await scheduler.force_update()
+        results = asyncio.run(scheduler.force_update())
 
         assert "test_source" in results
         assert results["test_source"].success is True
@@ -314,37 +296,40 @@ class TestDatabaseUpdateSchedulerComprehensive:
         assert status["scheduler"]["is_running"] is False
         assert status["scheduler"]["retry_counts"]["test_source"] == 2
 
-    @_sync_async_test
-    async def test_global_scheduler_functions(self):
+    def test_global_scheduler_functions(self) -> None:
         """Test global scheduler functions."""
-        from core.food_apis.scheduler import (
-            get_update_scheduler,
-            start_background_updates,
-            stop_background_updates,
-        )
 
-        # Test get_update_scheduler
-        scheduler1 = await get_update_scheduler()
-        scheduler2 = await get_update_scheduler()
+        async def exercise() -> None:
+            from core.food_apis.scheduler import (
+                get_update_scheduler,
+                start_background_updates,
+                stop_background_updates,
+            )
 
-        # Should return the same instance
-        assert scheduler1 is scheduler2
+            # Test get_update_scheduler
+            scheduler1 = await get_update_scheduler()
+            scheduler2 = await get_update_scheduler()
 
-        # Test start_background_updates
-        with patch("core.food_apis.scheduler.logger") as mock_logger:
-            await start_background_updates(1)  # 1 hour interval
-            # Should log that updates started
-            mock_logger.info.assert_called()
+            # Should return the same instance
+            assert scheduler1 is scheduler2
 
-        # Test stop_background_updates
-        with patch("core.food_apis.scheduler.logger") as mock_logger:
-            try:
-                await stop_background_updates()
-                # Should log that updates stopped
+            # Test start_background_updates
+            with patch("core.food_apis.scheduler.logger") as mock_logger:
+                await start_background_updates(1)  # 1 hour interval
+                # Should log that updates started
                 mock_logger.info.assert_called()
-            except RuntimeError as e:
-                # Skip test if event loop is closed
-                pytest.skip(f"Event loop closed: {e}")
+
+            # Test stop_background_updates
+            with patch("core.food_apis.scheduler.logger") as mock_logger:
+                try:
+                    await stop_background_updates()
+                    # Should log that updates stopped
+                    mock_logger.info.assert_called()
+                except RuntimeError as e:
+                    # Skip test if event loop is closed
+                    pytest.skip(f"Event loop closed: {e}")
+
+        asyncio.run(exercise())
 
 
 # Test unified_db module comprehensively
@@ -356,8 +341,7 @@ class TestUnifiedFoodDatabaseComprehensive:
         os.environ["API_KEY"] = "test_key"
         os.environ["FEATURE_PREMIUM_NUTRITION"] = "true"
 
-    @_sync_async_test
-    async def test_search_food_prefer_openfoodfacts(self):
+    def test_search_food_prefer_openfoodfacts(self) -> None:
         """Test search_food with prefer_source='openfoodfacts'."""
         from core.food_apis.unified_db import UnifiedFoodDatabase
 
@@ -372,11 +356,10 @@ class TestUnifiedFoodDatabaseComprehensive:
 
                 # Test with prefer_source='openfoodfacts'
                 # Currently this will fall back to USDA since OFF is not implemented
-                results = await db.search_food("chicken", prefer_source="openfoodfacts")
+                results = asyncio.run(db.search_food("chicken", prefer_source="openfoodfacts"))
                 assert isinstance(results, list)
 
-    @_sync_async_test
-    async def test_search_food_with_results(self):
+    def test_search_food_with_results(self) -> None:
         """Test search_food with actual results."""
         from core.food_apis.unified_db import UnifiedFoodDatabase, UnifiedFoodItem
 
@@ -400,14 +383,13 @@ class TestUnifiedFoodDatabaseComprehensive:
                 db = UnifiedFoodDatabase(cache_dir=temp_dir)
                 db.off_client = None
 
-                results = await db.search_food("chicken")
+                results = asyncio.run(db.search_food("chicken"))
 
                 assert len(results) > 0
                 assert isinstance(results[0], UnifiedFoodItem)
                 assert results[0].name == "Chicken Breast"
 
-    @_sync_async_test
-    async def test_get_food_by_id_invalid_usda_id(self):
+    def test_get_food_by_id_invalid_usda_id(self) -> None:
         """Test get_food_by_id with invalid USDA ID."""
         from core.food_apis.unified_db import UnifiedFoodDatabase
 
@@ -419,11 +401,10 @@ class TestUnifiedFoodDatabaseComprehensive:
                 db = UnifiedFoodDatabase(cache_dir=temp_dir)
 
                 # Test with invalid USDA ID
-                result = await db.get_food_by_id("usda", "invalid_id")
+                result = asyncio.run(db.get_food_by_id("usda", "invalid_id"))
                 assert result is None
 
-    @_sync_async_test
-    async def test_get_food_by_id_usda_exception(self):
+    def test_get_food_by_id_usda_exception(self) -> None:
         """Test get_food_by_id with USDA client exception."""
         from core.food_apis.unified_db import UnifiedFoodDatabase
 
@@ -437,14 +418,13 @@ class TestUnifiedFoodDatabaseComprehensive:
 
                 # Test with valid USDA ID that causes exception
                 try:
-                    result = await db.get_food_by_id("usda", "12345")
+                    result = asyncio.run(db.get_food_by_id("usda", "12345"))
                     assert result is None
                 except Exception:
                     # If an exception is raised, that's also acceptable behavior
                     assert True
 
-    @_sync_async_test
-    async def test_get_food_by_id_non_usda_source(self):
+    def test_get_food_by_id_non_usda_source(self) -> None:
         """Test get_food_by_id with non-USDA source."""
         from core.food_apis.unified_db import UnifiedFoodDatabase
 
@@ -463,11 +443,10 @@ class TestUnifiedFoodDatabaseComprehensive:
                 db = UnifiedFoodDatabase(cache_dir=temp_dir)
 
                 # Test with non-USDA source
-                result = await db.get_food_by_id("openfoodfacts", "12345")
+                result = asyncio.run(db.get_food_by_id("openfoodfacts", "12345"))
                 assert result is None
 
-    @_sync_async_test
-    async def test_get_common_foods_database_cache_load_exception(self):
+    def test_get_common_foods_database_cache_load_exception(self) -> None:
         """Test get_common_foods_database with cache load exception."""
         from core.food_apis.unified_db import UnifiedFoodDatabase
 
@@ -485,19 +464,29 @@ class TestUnifiedFoodDatabaseComprehensive:
                 with open(cache_file, "w") as f:
                     f.write("invalid json")
 
-                # Should handle the exception and build from USDA
-                foods_db = await db.get_common_foods_database()
-                assert isinstance(foods_db, dict)
+                from core.food_apis.unified_db import CommonFoodsCacheAdmissionError
 
-    @_sync_async_test
-    async def test_get_common_foods_database_cache_save_exception(self):
+                with pytest.raises(CommonFoodsCacheAdmissionError):
+                    asyncio.run(db.get_common_foods_database())
+                mock_usda_instance.search_foods.assert_not_awaited()
+                assert cache_file.read_text(encoding="utf-8") == "invalid json"
+
+    def test_get_common_foods_database_cache_save_exception(self) -> None:
         """Test get_common_foods_database with cache save exception."""
         from core.food_apis.unified_db import UnifiedFoodDatabase
 
         with patch("core.food_apis.unified_db.USDAClient") as mock_usda_class:
             # Mock USDA search to return results
             mock_usda_instance = MagicMock()
-            mock_usda_instance.search_foods = AsyncMock(return_value=[MagicMock()])
+            item = USDAFoodItem(
+                fdc_id=171477,
+                description="Fixture",
+                food_category="Fixture",
+                nutrients_per_100g={"protein_g": 1.0},
+                data_type="SR Legacy",
+                publication_date="2019-04-01",
+            )
+            mock_usda_instance.search_foods = AsyncMock(return_value=[item])
             mock_usda_class.return_value = mock_usda_instance
 
             with tempfile.TemporaryDirectory() as temp_dir:
@@ -510,13 +499,14 @@ class TestUnifiedFoodDatabaseComprehensive:
                 with patch(
                     "core.food_apis.unified_db.json.dump",
                     side_effect=Exception("Test error"),
-                ):
+                ) as save:
                     # Should handle the exception and still return results
-                    foods_db = await db.get_common_foods_database()
+                    foods_db = asyncio.run(db.get_common_foods_database())
                     assert isinstance(foods_db, dict)
+                    assert "chicken_breast" in foods_db
+                    save.assert_called_once()
 
-    @_sync_async_test
-    async def test_get_common_foods_database_search_exception(self):
+    def test_get_common_foods_database_search_exception(self) -> None:
         """Test get_common_foods_database with search exception."""
         from core.food_apis.unified_db import UnifiedFoodDatabase
 
@@ -530,97 +520,103 @@ class TestUnifiedFoodDatabaseComprehensive:
                 db.off_client = None
 
                 # Should handle the exception and continue with other searches
-                foods_db = await db.get_common_foods_database()
+                foods_db = asyncio.run(db.get_common_foods_database())
                 assert isinstance(foods_db, dict)
+                assert mock_usda_instance.search_foods.await_count == 20
 
-    @_sync_async_test
-    async def test_unified_db_global_functions(
+    def test_unified_db_global_functions(
         self,
         tmp_path: Path,
         monkeypatch: pytest.MonkeyPatch,
     ) -> None:
         """Test global unified database functions."""
-        import core.food_apis.unified_db as unified_db_module
 
-        monkeypatch.chdir(tmp_path)
-        with patch("core.food_apis.unified_db.USDAClient"):
-            prior: unified_db_module.UnifiedFoodDatabase | None = (
-                unified_db_module._read_unified_db_instance()
-            )
-            assert prior is None
+        async def exercise() -> None:
+            import core.food_apis.unified_db as unified_db_module
 
-            foreign: unified_db_module.UnifiedFoodDatabase = (
-                unified_db_module.UnifiedFoodDatabase.__new__(unified_db_module.UnifiedFoodDatabase)
-            )
-            close_owned = AsyncMock(wraps=unified_db_module.close_unified_food_clients)
-            foreign_installed = False
-            close_attempted = False
+            monkeypatch.chdir(tmp_path)
+            with patch("core.food_apis.unified_db.USDAClient"):
+                prior: unified_db_module.UnifiedFoodDatabase | None = (
+                    unified_db_module._read_unified_db_instance()
+                )
+                assert prior is None
 
-            owned: unified_db_module.UnifiedFoodDatabase = (
-                await unified_db_module.get_unified_food_db()
-            )
-            try:
-                assert owned.cache_dir.resolve() == tmp_path / "cache/food_db"
-                owned_usda_close = AsyncMock(wraps=owned.usda_client.close)
-                monkeypatch.setattr(owned.usda_client, "close", owned_usda_close)
-                owned_off_close: AsyncMock | None = None
-                if owned.off_client is not None:
-                    owned_off_close = AsyncMock(wraps=owned.off_client.close)
-                    monkeypatch.setattr(owned.off_client, "close", owned_off_close)
-
-                assert unified_db_module._read_unified_db_instance() is owned
-                second = await unified_db_module.get_unified_food_db()
-                assert second is owned
-
-                with patch.object(owned, "search_food", new_callable=AsyncMock) as mock_search:
-                    mock_search.return_value = []
-                    results = await unified_db_module.search_foods_unified("chicken", 5)
-                    assert results == []
-                    mock_search.assert_awaited_once_with("chicken")
-
-                installed, installed_value = (
-                    unified_db_module._compare_exchange_unified_db_instance(
-                        owned,
-                        foreign,
+                foreign: unified_db_module.UnifiedFoodDatabase = (
+                    unified_db_module.UnifiedFoodDatabase.__new__(
+                        unified_db_module.UnifiedFoodDatabase
                     )
                 )
-                foreign_installed = installed
-                assert installed
-                assert installed_value is foreign
-                assert unified_db_module._read_unified_db_instance() is foreign
+                close_owned = AsyncMock(wraps=unified_db_module.close_unified_food_clients)
+                foreign_installed = False
+                close_attempted = False
 
+                owned: unified_db_module.UnifiedFoodDatabase = (
+                    await unified_db_module.get_unified_food_db()
+                )
                 try:
-                    cleared, observed = unified_db_module._compare_exchange_unified_db_instance(
-                        owned,
-                        prior,
-                    )
-                    assert not cleared
-                    assert observed is foreign
-                    assert unified_db_module._read_unified_db_instance() is foreign
-                finally:
-                    close_attempted = True
-                    await close_owned(owned)
+                    assert owned.cache_dir.resolve() == tmp_path / "cache/food_db"
+                    owned_usda_close = AsyncMock(wraps=owned.usda_client.close)
+                    monkeypatch.setattr(owned.usda_client, "close", owned_usda_close)
+                    owned_off_close: AsyncMock | None = None
+                    if owned.off_client is not None:
+                        owned_off_close = AsyncMock(wraps=owned.off_client.close)
+                        monkeypatch.setattr(owned.off_client, "close", owned_off_close)
 
-                close_owned.assert_awaited_once_with(owned)
-                owned_usda_close.assert_awaited_once_with()
-                if owned_off_close is not None:
-                    owned_off_close.assert_awaited_once_with()
-                assert unified_db_module._read_unified_db_instance() is foreign
-            finally:
-                try:
-                    expected_current = foreign if foreign_installed else owned
-                    restored, restore_value = (
+                    assert unified_db_module._read_unified_db_instance() is owned
+                    second = await unified_db_module.get_unified_food_db()
+                    assert second is owned
+
+                    with patch.object(owned, "search_food", new_callable=AsyncMock) as mock_search:
+                        mock_search.return_value = []
+                        results = await unified_db_module.search_foods_unified("chicken", 5)
+                        assert results == []
+                        mock_search.assert_awaited_once_with("chicken")
+
+                    installed, installed_value = (
                         unified_db_module._compare_exchange_unified_db_instance(
-                            expected_current,
-                            prior,
+                            owned,
+                            foreign,
                         )
                     )
-                    assert restored
-                    assert restore_value is prior
-                    assert unified_db_module._read_unified_db_instance() is prior
-                finally:
-                    if not close_attempted:
+                    foreign_installed = installed
+                    assert installed
+                    assert installed_value is foreign
+                    assert unified_db_module._read_unified_db_instance() is foreign
+
+                    try:
+                        cleared, observed = unified_db_module._compare_exchange_unified_db_instance(
+                            owned,
+                            prior,
+                        )
+                        assert not cleared
+                        assert observed is foreign
+                        assert unified_db_module._read_unified_db_instance() is foreign
+                    finally:
+                        close_attempted = True
                         await close_owned(owned)
+
+                    close_owned.assert_awaited_once_with(owned)
+                    owned_usda_close.assert_awaited_once_with()
+                    if owned_off_close is not None:
+                        owned_off_close.assert_awaited_once_with()
+                    assert unified_db_module._read_unified_db_instance() is foreign
+                finally:
+                    try:
+                        expected_current = foreign if foreign_installed else owned
+                        restored, restore_value = (
+                            unified_db_module._compare_exchange_unified_db_instance(
+                                expected_current,
+                                prior,
+                            )
+                        )
+                        assert restored
+                        assert restore_value is prior
+                        assert unified_db_module._read_unified_db_instance() is prior
+                    finally:
+                        if not close_attempted:
+                            await close_owned(owned)
+
+        asyncio.run(exercise())
 
 
 # Test update_manager module comprehensively
@@ -673,8 +669,7 @@ class TestDatabaseUpdateManagerComprehensive:
                 # Should not crash
                 manager._save_versions()
 
-    @_sync_async_test
-    async def test_check_for_updates_usda_exception(self):
+    def test_check_for_updates_usda_exception(self) -> None:
         """Test check_for_updates with USDA exception."""
         from core.food_apis.update_manager import DatabaseUpdateManager
 
@@ -683,7 +678,7 @@ class TestDatabaseUpdateManagerComprehensive:
 
             # Mock _check_usda_updates to raise an exception
             with patch.object(manager, "_check_usda_updates", side_effect=Exception("Test error")):
-                updates = await manager.check_for_updates()
+                updates = asyncio.run(manager.check_for_updates())
                 # Should still return dict with USDA set to False
                 assert isinstance(updates, dict)
                 assert updates.get("usda") is False
@@ -727,22 +722,20 @@ class TestDatabaseUpdateManagerComprehensive:
             result = asyncio.run(manager._check_usda_updates())
             assert result is False
 
-    @_sync_async_test
-    async def test_update_database_unknown_source(self):
+    def test_update_database_unknown_source(self) -> None:
         """Test update_database with unknown source."""
         from core.food_apis.update_manager import DatabaseUpdateManager
 
         with tempfile.TemporaryDirectory() as temp_dir:
             manager = DatabaseUpdateManager(cache_dir=temp_dir)
 
-            result = await manager.update_database("unknown_source")
+            result = asyncio.run(manager.update_database("unknown_source"))
 
             assert result.success is False
             assert result.source == "unknown_source"
             assert "Unknown source" in result.errors[0]
 
-    @_sync_async_test
-    async def test_update_database_callback_exception(self):
+    def test_update_database_callback_exception(self) -> None:
         """Test update_database with callback exception."""
         from core.food_apis.update_manager import DatabaseUpdateManager, UpdateResult
 
@@ -769,11 +762,10 @@ class TestDatabaseUpdateManagerComprehensive:
             )
             with patch.object(manager, "_update_usda_database", return_value=mock_result):
                 # Should not crash despite callback exception
-                result = await manager.update_database("usda")
+                result = asyncio.run(manager.update_database("usda"))
                 assert result.success is True
 
-    @_sync_async_test
-    async def test_update_usda_database_create_backup_exception(self):
+    def test_update_usda_database_create_backup_exception(self) -> None:
         """Test _update_usda_database with backup creation exception."""
         from core.food_apis.update_manager import (
             DatabaseUpdateManager,
@@ -806,12 +798,11 @@ class TestDatabaseUpdateManagerComprehensive:
                     mock_get_foods.return_value = {"chicken": MagicMock()}
 
                     # Should handle the exception and still complete the update
-                    result = await manager._update_usda_database()
+                    result = asyncio.run(manager._update_usda_database())
                     # The result might be success=False due to the error, but should not crash
                     assert isinstance(result, UpdateResult)
 
-    @_sync_async_test
-    async def test_update_usda_database_no_change(self):
+    def test_update_usda_database_no_change(self) -> None:
         """Test _update_usda_database when no data change."""
         from core.food_apis.unified_db import UnifiedFoodItem
         from core.food_apis.update_manager import DatabaseUpdateManager, DatabaseVersion
@@ -854,13 +845,12 @@ class TestDatabaseUpdateManagerComprehensive:
                 mock_get_foods.return_value = test_data
 
                 # Should detect no change and return early
-                result = await manager._update_usda_database(force=False)
+                result = asyncio.run(manager._update_usda_database(force=False))
                 assert result.success is True
                 # For no change, new_version should equal old_version
                 assert result.new_version == "1.0"  # Same version
 
-    @_sync_async_test
-    async def test_update_usda_database_validation_errors(self):
+    def test_update_usda_database_validation_errors(self) -> None:
         """Test _update_usda_database with validation errors."""
         from core.food_apis.update_manager import DatabaseUpdateManager
 
@@ -877,12 +867,11 @@ class TestDatabaseUpdateManagerComprehensive:
                 mock_get_foods.return_value = {"invalid_food": mock_food}
 
                 # Should detect validation errors
-                result = await manager._update_usda_database()
+                result = asyncio.run(manager._update_usda_database())
                 assert result.success is False
                 assert len(result.errors) > 0
 
-    @_sync_async_test
-    async def test_update_usda_database_load_backup_exception(self):
+    def test_update_usda_database_load_backup_exception(self) -> None:
         """Test _update_usda_database with backup load exception."""
         from core.food_apis.update_manager import (
             DatabaseUpdateManager,
@@ -913,11 +902,10 @@ class TestDatabaseUpdateManagerComprehensive:
                 # Mock _load_backup to raise an exception
                 with patch.object(manager, "_load_backup", side_effect=Exception("Load error")):
                     # Should handle the exception and still complete the update
-                    result = await manager._update_usda_database()
+                    result = asyncio.run(manager._update_usda_database())
                     assert isinstance(result, UpdateResult)
 
-    @_sync_async_test
-    async def test_update_usda_database_exception(self):
+    def test_update_usda_database_exception(self) -> None:
         """Test _update_usda_database with general exception."""
         from core.food_apis.update_manager import DatabaseUpdateManager
 
@@ -931,7 +919,7 @@ class TestDatabaseUpdateManagerComprehensive:
                 side_effect=Exception("Test error"),
             ):
                 # Should handle the exception
-                result = await manager._update_usda_database()
+                result = asyncio.run(manager._update_usda_database())
                 assert result.success is False
                 assert len(result.errors) > 0
 
@@ -1098,8 +1086,7 @@ class TestDatabaseUpdateManagerComprehensive:
             # Both should pass validation (no errors)
             assert len(errors) == 0, f"Unexpected validation errors: {errors}"
 
-    @_sync_async_test
-    async def test_create_backup_exception(self):
+    def test_create_backup_exception(self) -> None:
         """Test _create_backup with exception."""
         from core.food_apis.update_manager import DatabaseUpdateManager
 
@@ -1113,10 +1100,9 @@ class TestDatabaseUpdateManagerComprehensive:
                 side_effect=Exception("Test error"),
             ):
                 # Should handle the exception
-                await manager._create_backup("usda", "1.0")
+                asyncio.run(manager._create_backup("usda", "1.0"))
 
-    @_sync_async_test
-    async def test_load_backup(self):
+    def test_load_backup(self) -> None:
         """Test _load_backup method."""
         from core.food_apis.unified_db import UnifiedFoodItem
         from core.food_apis.update_manager import DatabaseUpdateManager
@@ -1143,13 +1129,12 @@ class TestDatabaseUpdateManagerComprehensive:
                 json.dump(backup_data, f)
 
             # Should load the backup successfully
-            foods = await manager._load_backup("usda", "1.0")
+            foods = asyncio.run(manager._load_backup("usda", "1.0"))
             assert isinstance(foods, dict)
             assert "chicken" in foods
             assert isinstance(foods["chicken"], UnifiedFoodItem)
 
-    @_sync_async_test
-    async def test_cleanup_old_backups_exception(self):
+    def test_cleanup_old_backups_exception(self) -> None:
         """Test _cleanup_old_backups with exception."""
         from core.food_apis.update_manager import DatabaseUpdateManager
 
@@ -1177,10 +1162,9 @@ class TestDatabaseUpdateManagerComprehensive:
             # We'll mock the unlink method on one of the files to raise an exception
             with patch("pathlib.Path.unlink", side_effect=Exception("Test error")):
                 # Should handle the exception gracefully
-                await manager._cleanup_old_backups("usda")
+                asyncio.run(manager._cleanup_old_backups("usda"))
 
-    @_sync_async_test
-    async def test_rollback_database_exception(self):
+    def test_rollback_database_exception(self) -> None:
         """Test rollback_database with exception."""
         from core.food_apis.update_manager import DatabaseUpdateManager, DatabaseVersion
 
@@ -1201,7 +1185,7 @@ class TestDatabaseUpdateManagerComprehensive:
             # Mock _load_backup to raise an exception
             with patch.object(manager, "_load_backup", side_effect=Exception("Test error")):
                 # Should handle the exception
-                success = await manager.rollback_database("usda", "1.0")
+                success = asyncio.run(manager.rollback_database("usda", "1.0"))
                 assert success is False
 
     def test_add_update_callback(self):
@@ -1248,8 +1232,7 @@ class TestDatabaseUpdateManagerComprehensive:
             assert db_status["checksum"] == "abc123de..."
             assert db_status["metadata"]["test"] == "data"
 
-    @_sync_async_test
-    async def test_close(self):
+    def test_close(self) -> None:
         """Test close method."""
         from core.food_apis.update_manager import DatabaseUpdateManager
 
@@ -1261,12 +1244,11 @@ class TestDatabaseUpdateManagerComprehensive:
             manager.unified_db.close = AsyncMock()
 
             # Should close both clients
-            await manager.close()
+            asyncio.run(manager.close())
             manager.usda_client.close.assert_called_once()
             manager.unified_db.close.assert_called_once()
 
-    @_sync_async_test
-    async def test_run_scheduled_update(self):
+    def test_run_scheduled_update(self) -> None:
         """Test run_scheduled_update convenience function."""
         from core.food_apis.update_manager import DatabaseUpdateManager, run_scheduled_update
 
@@ -1282,7 +1264,7 @@ class TestDatabaseUpdateManagerComprehensive:
             manager.update_database = AsyncMock(return_value=mock_result)
 
             # Should run updates for available sources
-            results = await run_scheduled_update(manager)
+            results = asyncio.run(run_scheduled_update(manager))
 
             assert "usda" in results
             assert results["usda"].success is True
@@ -1290,3 +1272,61 @@ class TestDatabaseUpdateManagerComprehensive:
 
 if __name__ == "__main__":
     pytest.main([__file__, "-v"])
+
+
+def test_scheduler_remaining_edges(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    import core.food_apis.scheduler as sched_mod
+    from core.food_apis.scheduler import (
+        DatabaseUpdateScheduler,
+        start_background_updates,
+        stop_background_updates,
+    )
+
+    # 109-110: ensure CancelledError branch by cancelling a sleeping task
+    loop = asyncio.new_event_loop()
+    try:
+        s = DatabaseUpdateScheduler(update_interval_hours=0)
+        # Replace background task with a long sleep so cancel triggers CancelledError
+        s.is_running = True
+        s._update_task = loop.create_task(asyncio.sleep(3600))  # type: ignore[attr-defined]
+        loop.run_until_complete(s.stop())
+
+        # 164-165: _run_update_check exception path
+        s2 = DatabaseUpdateScheduler(update_interval_hours=0)
+        s2.update_manager.versions_file = tmp_path / "database_versions.json"
+        s2.update_manager.versions = {}
+        try:
+            s2.update_manager.check_for_updates = AsyncMock(side_effect=RuntimeError("x"))
+            loop.run_until_complete(s2._run_update_check())
+            s2.update_manager.check_for_updates.assert_awaited_once()
+
+            # 186-188: _run_source_update exception path
+            s2.update_manager.update_database = AsyncMock(side_effect=RuntimeError("x"))
+            loop.run_until_complete(s2._run_source_update("usda"))
+            s2.update_manager.update_database.assert_awaited_once_with("usda")
+        finally:
+            loop.run_until_complete(s2.update_manager.close())
+
+        # 278-281: start_background_updates hitting start
+        class _Sched:
+            def __init__(self):
+                self.is_running = False
+
+            async def start(self):
+                self.is_running = True
+
+        with patch.object(sched_mod, "get_update_scheduler", new=AsyncMock(return_value=_Sched())):
+            loop.run_until_complete(start_background_updates(update_interval_hours=2))
+
+        # 290-292: stop_background_updates path
+        class _Sched2:
+            def __init__(self):
+                self.is_running = True
+
+            async def stop(self):
+                self.is_running = False
+
+        monkeypatch.setattr(sched_mod, "_scheduler_instance", _Sched2())
+        loop.run_until_complete(stop_background_updates())
+    finally:
+        loop.close()

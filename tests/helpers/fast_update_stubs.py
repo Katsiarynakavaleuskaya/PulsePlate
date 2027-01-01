@@ -85,7 +85,12 @@ def patch_unified_db_common_foods_fast(monkeypatch: Any) -> None:
     """
     from core.food_apis.unified_db import UnifiedFoodDatabase, UnifiedFoodItem
 
-    async def _fast_common_foods(self: UnifiedFoodDatabase) -> dict[str, UnifiedFoodItem]:
+    async def _fast_common_foods(
+        self: UnifiedFoodDatabase,
+        *,
+        force_refresh: bool = False,
+    ) -> dict[str, UnifiedFoodItem]:
+        _ = force_refresh
         return {
             "oats": UnifiedFoodItem(
                 name="oats",
@@ -128,3 +133,47 @@ def patch_unified_db_cache_load_save(
         monkeypatch.setattr(UnifiedFoodDatabase, "_load_cache", load)
     if save is not None:
         monkeypatch.setattr(UnifiedFoodDatabase, "_save_cache", save)
+
+
+def make_common_foods_envelope(**overrides: object) -> dict[str, Any]:
+    """Build a complete offline envelope with distinct test-only records for every slot."""
+    from core.food_apis.unified_db import (
+        COMMON_FOODS_CACHE_SCHEMA_VERSION,
+        COMMON_FOODS_MANIFEST,
+        COMMON_FOODS_MANIFEST_VERSION,
+    )
+
+    assert not overrides.keys() - COMMON_FOODS_MANIFEST.keys()
+    rows: dict[str, object] = {}
+    for slot in COMMON_FOODS_MANIFEST:
+        if slot in overrides:
+            rows[slot] = overrides[slot]
+            continue
+        record_id = str(COMMON_FOODS_MANIFEST[slot])
+        rows[slot] = {
+            "name": f"Fixture {slot}",
+            "nutrients_per_100g": {"protein_g": 1.0},
+            "cost_per_100g": 1.0,
+            "tags": [],
+            "availability_regions": ["BY"],
+            "source": "USDA FoodData Central",
+            "source_id": record_id,
+            "category": None,
+            "nutrition_inputs": [
+                {
+                    "source": "usda",
+                    "record_id": record_id,
+                    "version_ref": "2019-04-01",
+                    "nutrients": {"protein_g": 1.0},
+                    "raw_payload": {"data_type": "SR Legacy"},
+                }
+            ],
+            "nutrition_provenance": {"protein_g": "usda"},
+            "nutrition_nutrient_confidence": {"protein_g": 0.7},
+            "nutrition_confidence": 0.7,
+        }
+    return {
+        "schema_version": COMMON_FOODS_CACHE_SCHEMA_VERSION,
+        "manifest_version": COMMON_FOODS_MANIFEST_VERSION,
+        "items": rows,
+    }

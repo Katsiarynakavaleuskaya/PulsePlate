@@ -28,6 +28,7 @@ from core.food_apis.scheduler_runtime import SchedulerMode
 from core.menu_engine import _get_default_food_db
 from tests._client import open_test_client
 from tests._helpers.vip_contracts import assert_json_response_payload
+from tests.helpers.fast_update_stubs import make_common_foods_envelope
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 
@@ -340,32 +341,14 @@ def test_default_unified_food_lifecycle_is_cached_only_and_owned(
     cache_dir = tmp_path / "cache" / "food_db"
     if cache_exists:
         cache_dir.mkdir(parents=True)
-        (cache_dir / "common_foods.json").write_text(
-            json.dumps(
-                {
-                    "iron": {
-                        "name": "Cached iron food",
-                        "nutrients_per_100g": {"iron_mg": 10.0},
-                        "cost_per_100g": 1.0,
-                        "tags": [],
-                        "availability_regions": ["BY"],
-                        "source": "fixture",
-                        "source_id": "iron-1",
-                        "nutrition_inputs": [
-                            {
-                                "source": "estimate",
-                                "record_id": "iron-1",
-                                "nutrients": {"iron_mg": 10.0},
-                            }
-                        ],
-                        "nutrition_provenance": {"iron_mg": "estimate"},
-                        "nutrition_nutrient_confidence": {"iron_mg": 0.4},
-                        "nutrition_confidence": 0.4,
-                    }
-                }
-            ),
-            encoding="utf-8",
-        )
+        envelope = make_common_foods_envelope()
+        iron = envelope["items"]["lentils_boiled_without_salt"]
+        iron["name"] = "Cached iron food"
+        iron["nutrients_per_100g"]["iron_mg"] = 10.0
+        iron["nutrition_inputs"][0]["nutrients"]["iron_mg"] = 10.0
+        iron["nutrition_provenance"]["iron_mg"] = "usda"
+        iron["nutrition_nutrient_confidence"]["iron_mg"] = 0.7
+        (cache_dir / "common_foods.json").write_text(json.dumps(envelope), encoding="utf-8")
 
     async def _forbidden_build(*_args: object, **_kwargs: object) -> object:
         calls["build"] += 1
@@ -403,7 +386,9 @@ def test_default_unified_food_lifecycle_is_cached_only_and_owned(
     async def _body() -> None:
         snapshot = unified_db_module.get_cached_common_foods_snapshot()
         if cache_exists:
-            assert snapshot["iron"].name == "Cached iron food"
+            assert set(snapshot) == set(unified_db_module.COMMON_FOODS_MANIFEST)
+            assert snapshot["lentils_boiled_without_salt"].name == "Cached iron food"
+            assert snapshot["lentils_boiled_without_salt"].nutrients_per_100g["iron_mg"] == 10.0
         else:
             assert snapshot == {}
             assert not cache_dir.exists()

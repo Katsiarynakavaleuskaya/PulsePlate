@@ -19,19 +19,26 @@ import json
 import logging
 import math
 import os
-from dataclasses import asdict, dataclass, field
-from pathlib import Path
+import stat
 import tempfile
 import threading
-from typing import TYPE_CHECKING, Any, Dict, List, Optional, Tuple, TypedDict
+from dataclasses import asdict, dataclass, field
+from pathlib import Path
+from typing import IO, TYPE_CHECKING, Any, Dict, Final, List, Optional, Tuple, TypedDict
 
 from core.off_nutrition.bridge import (
     merge_wire_nutrition_sources,
     nutrition_inputs_from_unified_wire,
 )
 
-from .usda_client import USDAClient, USDAFoodItem
+from .common_food_manifest import (
+    COMMON_FOODS_MANIFEST as COMMON_FOODS_MANIFEST,
+    COMMON_FOODS_MANIFEST_VERSION as COMMON_FOODS_MANIFEST_VERSION,
+    SR_LEGACY_DATA_TYPE,
+    SR_LEGACY_PUBLICATION_DATE,
+)
 from .unified_language import normalize_unified_db_language
+from .usda_client import USDAClient, USDAFoodItem
 
 UNIFIED_FOOD_CLEANUP_ERROR_MESSAGE = "Unified-food client cleanup failed"
 UNIFIED_FOOD_CLEANUP_CANCELLED_MESSAGE = "Unified-food client cleanup cancelled"
@@ -161,14 +168,129 @@ OFFClient, OFF_AVAILABLE = _resolve_off_client()
 logger = logging.getLogger(__name__)
 
 
+class CommonFoodsCacheAdmissionError(RuntimeError):
+    """Raised when the common-food snapshot cannot be admitted atomically."""
+
+
+_UNIFIED_CACHE_SCHEMA_VERSION: Final = "unified-food-cache.v2"
+COMMON_FOODS_CACHE_SCHEMA_VERSION: Final = "common-foods-cache.v2"
+_COMMON_FOODS_ENVELOPE_FIELDS: Final = frozenset({"schema_version", "manifest_version", "items"})
+_COMMON_FOOD_ITEM_FIELDS: Final = frozenset(
+    {
+        "name",
+        "nutrients_per_100g",
+        "cost_per_100g",
+        "tags",
+        "availability_regions",
+        "source",
+        "source_id",
+        "category",
+        "nutrition_inputs",
+        "nutrition_provenance",
+        "nutrition_nutrient_confidence",
+        "nutrition_confidence",
+    }
+)
+_NUTRITION_INPUT_FIELDS: Final = frozenset(
+    {"source", "record_id", "version_ref", "nutrients", "raw_payload"}
+)
+
+
+def _load_common_foods_json(file_object: IO[str]) -> object:
+    """Decode either food cache without accepting duplicate JSON members."""
+
+    def reject_duplicate_members(pairs: list[tuple[str, object]]) -> dict[str, object]:
+        loaded: dict[str, object] = {}
+        for key, value in pairs:
+            if key in loaded:
+                raise CommonFoodsCacheAdmissionError("Duplicate member in common-food cache JSON")
+            loaded[key] = value
+        return loaded
+
+    def reject_non_finite_constant(_constant: str) -> object:
+        raise CommonFoodsCacheAdmissionError(
+            "Non-finite numeric constant in common-food cache JSON"
+        )
+
+    return json.load(
+        file_object,
+        object_pairs_hook=reject_duplicate_members,
+        parse_constant=reject_non_finite_constant,
+    )
+
+
+def _has_finite_numeric_shape(value: object) -> bool:
+    """Return whether an admitted numeric value converts to a finite float."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return False
+    try:
+        return math.isfinite(float(value))
+    except (OverflowError, ValueError):
+        return False
+
+
+def _has_exact_canonical_provider_record_identity(
+    *,
+    item_source: object,
+    item_source_id: object,
+    evidence_source: object,
+    evidence_record_id: object,
+) -> bool:
+    """Bind one canonical item source to its exact provider record evidence."""
+    if item_source == "USDA FoodData Central":
+        canonical_provider = "usda"
+    elif item_source == "Open Food Facts":
+        canonical_provider = "off"
+    else:
+        return False
+    return evidence_source == canonical_provider and evidence_record_id == item_source_id
+
+
+_MISSING = object()
+
+
+def _read_cache_document(path: Path) -> object:
+    """Only ENOENT before opening an observed file is a cache miss."""
+    directory = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        try:
+            mode = os.stat(path.name, dir_fd=directory, follow_symlinks=False).st_mode
+        except FileNotFoundError:
+            return _MISSING
+        if not stat.S_ISREG(mode):
+            raise CommonFoodsCacheAdmissionError("Invalid common-food cache path")
+        fd = os.open(path.name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=directory)
+        with os.fdopen(fd, "r", encoding="utf-8") as stream:
+            if not stat.S_ISREG(os.fstat(fd).st_mode):
+                raise CommonFoodsCacheAdmissionError("Invalid common-food cache file")
+            return _load_common_foods_json(stream)
+    finally:
+        os.close(directory)
+
+
+def _require_flat_common_food_cache(payload: object) -> dict[str, UnifiedFoodItem]:
+    """Keep legacy optional fields, but never treat an envelope as flat data."""
+    if not isinstance(payload, dict) or _COMMON_FOODS_ENVELOPE_FIELDS.intersection(payload):
+        raise CommonFoodsCacheAdmissionError("Legacy publication requires flat rows")
+    rows: dict[str, UnifiedFoodItem] = {}
+    for key, row in payload.items():
+        if not isinstance(row, dict):
+            raise CommonFoodsCacheAdmissionError("Invalid legacy common-food row")
+        rows[key] = _check_unified_cache_row(key, asdict(UnifiedFoodItem(**row)))
+    return rows
+
+
 def _publish_common_foods_cache(
     cache_file: Path,
     cache_data: dict[str, object],
 ) -> bool:
-    """Publish one complete common-food cache with same-directory atomic replace."""
+    """Publish a legacy flat file only if the cache is still absent."""
 
     temp_path: Path | None = None
     try:
+        _require_flat_common_food_cache(cache_data)
+        if cache_file.parent.is_symlink():
+            raise CommonFoodsCacheAdmissionError("Invalid common-food cache directory")
         with tempfile.NamedTemporaryFile(
             mode="w",
             encoding="utf-8",
@@ -178,18 +300,21 @@ def _publish_common_foods_cache(
             delete=False,
         ) as temp_file:
             temp_path = Path(temp_file.name)
-            json.dump(cache_data, temp_file, indent=2, ensure_ascii=False)
+            json.dump(cache_data, temp_file, indent=2, ensure_ascii=False, allow_nan=False)
             temp_file.flush()
             os.fsync(temp_file.fileno())
-        os.replace(temp_path, cache_file)
+        # Linking creates the destination atomically and cannot overwrite a
+        # snapshot installed while this process was acquiring or writing rows.
+        os.link(temp_path, cache_file)
     except Exception:
         logger.error("Failed to publish common-food cache")
+        return False
+    finally:
         if temp_path is not None:
             try:
                 temp_path.unlink(missing_ok=True)
             except OSError:
-                logger.error("Failed to clean incomplete common-food cache temp file")
-        return False
+                logger.error("Failed to clean common-food cache temp file")
     return True
 
 
@@ -247,7 +372,7 @@ class UnifiedFoodItem:
                     "record_id": str(usda_item.fdc_id),
                     "version_ref": usda_item.publication_date,
                     "nutrients": raw_nutrients,
-                    "raw_payload": {},
+                    "raw_payload": {"data_type": usda_item.data_type},
                 }
             ],
             nutrients_per_100g=raw_nutrients,
@@ -381,6 +506,147 @@ class UnifiedFoodItem:
         }
 
 
+def _cache_numbers(values: object, *, confidence: bool = False) -> bool:
+    return isinstance(values, dict) and all(
+        isinstance(key, str)
+        and key.strip()
+        and _has_finite_numeric_shape(value)
+        and value >= 0
+        and (not confidence or value <= 1)
+        for key, value in values.items()
+    )
+
+
+def _require_utf8(value: object) -> None:
+    """JSON escapes can decode to lone surrogates even in a UTF-8 file."""
+    if isinstance(value, str):
+        value.encode("utf-8")
+    elif isinstance(value, dict):
+        for key, child in value.items():
+            _require_utf8(key)
+            _require_utf8(child)
+    elif isinstance(value, list):
+        for child in value:
+            _require_utf8(child)
+
+
+def _nutrition_replays(item: UnifiedFoodItem) -> bool:
+    """Compare the full resolved projection without inferring missing inputs."""
+    inputs = nutrition_inputs_from_unified_wire(
+        nutrition_inputs_wire=item.nutrition_inputs,
+        nutrients_per_100g={},
+        fallback_source="",
+        record_id=item.source_id,
+    )
+    replayed = merge_wire_nutrition_sources(primary_inputs=inputs, secondary_inputs=[])
+    return (
+        replayed.nutrients == item.nutrients_per_100g
+        and replayed.provenance == item.nutrition_provenance
+        and replayed.nutrient_confidence == item.nutrition_nutrient_confidence
+        and replayed.confidence == item.nutrition_confidence
+    )
+
+
+def _check_lookup_evidence(key: str, item: UnifiedFoodItem) -> None:
+    """Bind each ordinary lookup to its source, allowing OFF enrichment only in search."""
+    if not key.startswith(("usda_", "openfoodfacts_", "search_", "off_search_")):
+        return
+    usda = key.startswith(("usda_", "search_"))
+    merged = key.startswith("search_") and item.source == (
+        "USDA FoodData Central + Open Food Facts (merged)"
+    )
+    label = "USDA FoodData Central" if usda else "Open Food Facts"
+    sources = {"usda"} if usda else {"off", "estimate"}
+    entries = item.nutrition_inputs
+    if (
+        (not merged and item.source != label)
+        or (usda and not (item.source_id.isascii() and item.source_id.isdecimal()))
+        or (usda and item.source_id.startswith("0"))
+        or (key.startswith(("usda_", "openfoodfacts_")) and key.split("_", 1)[1] != item.source_id)
+        or len(entries) != (2 if merged else 1)
+        or any(not entry["nutrients"] for entry in entries)
+        or not any(
+            entry["source"] in sources and entry["record_id"] == item.source_id for entry in entries
+        )
+        or (
+            merged
+            and not any(
+                entry["source"] in {"off", "estimate"}
+                and isinstance(entry["record_id"], str)
+                and entry["record_id"].strip()
+                for entry in entries
+            )
+        )
+        or not _nutrition_replays(item)
+    ):
+        raise ValueError("Mismatched unified lookup evidence")
+
+
+def _check_unified_cache_row(key: str, row: object) -> UnifiedFoodItem:
+    """Validate an ordinary search/detail row without imposing the weekly manifest."""
+    if not isinstance(row, dict) or set(row) != _COMMON_FOOD_ITEM_FIELDS:
+        raise ValueError("Invalid unified cache fields")
+    _require_utf8(key)
+    _require_utf8(row)
+    item = UnifiedFoodItem(**row)
+    if (
+        not key.strip()
+        or key == "schema_version"
+        or not all(
+            isinstance(s, str) and s.strip() for s in (item.name, item.source, item.source_id)
+        )
+        or (item.category is not None and not isinstance(item.category, str))
+        or not all(
+            isinstance(values, list) and all(isinstance(s, str) for s in values)
+            for values in (item.tags, item.availability_regions)
+        )
+        or not _has_finite_numeric_shape(item.cost_per_100g)
+        or item.cost_per_100g < 0
+        or not _cache_numbers(item.nutrients_per_100g)
+        or not _has_finite_numeric_shape(item.nutrition_confidence)
+        or not 0 <= item.nutrition_confidence <= 1
+        or not _cache_numbers(item.nutrition_nutrient_confidence, confidence=True)
+        or not isinstance(item.nutrition_provenance, dict)
+        or not all(isinstance(v, str) and v.strip() for v in item.nutrition_provenance.values())
+        or not isinstance(item.nutrition_inputs, list)
+    ):
+        raise ValueError("Invalid unified cache row")
+    for entry in item.nutrition_inputs:
+        if (
+            not isinstance(entry, dict)
+            or set(entry) != _NUTRITION_INPUT_FIELDS
+            or not isinstance(entry["source"], str)
+            or not entry["source"].strip()
+            or any(
+                value is not None and not isinstance(value, str)
+                for value in (entry["record_id"], entry["version_ref"])
+            )
+            or not _cache_numbers(entry["nutrients"])
+            or not isinstance(entry["raw_payload"], dict)
+            or not all(
+                value is None or isinstance(value, str) or _has_finite_numeric_shape(value)
+                for value in entry["raw_payload"].values()
+            )
+        ):
+            raise ValueError("Invalid unified cache evidence")
+
+    _check_lookup_evidence(key, item)
+    return item
+
+
+def _read_unified_cache(path: Path) -> dict[str, UnifiedFoodItem]:
+    """An unknown generation never supplies values to the current cache."""
+    document = _read_cache_document(path)
+    if document is _MISSING:
+        return {}
+    if (
+        not isinstance(document, dict)
+        or document.pop("schema_version", None) != _UNIFIED_CACHE_SCHEMA_VERSION
+    ):
+        raise ValueError("Unsupported unified cache generation")
+    return {key: _check_unified_cache_row(key, value) for key, value in document.items()}
+
+
 class UnifiedFoodDatabase:
     """
     RU: Единая база данных продуктов с кэшированием и поддержкой нескольких источников.
@@ -420,25 +686,20 @@ class UnifiedFoodDatabase:
 
     def _get_cache_file(self) -> Path:
         """Get path to cache file."""
+        if self.cache_dir.is_symlink():
+            raise ValueError("Invalid unified cache directory")
         return self.cache_dir / "unified_food_cache.json"
 
-    def _load_cache(self):
-        """Load cached food items from disk."""
-        cache_file = self._get_cache_file()
-        if cache_file.exists():
-            try:
-                with open(cache_file, "r", encoding="utf-8") as f:
-                    cache_data = json.load(f)
+    def _load_cache(self) -> None:
+        """Admit all rows at once, leaving prior memory untouched on failure."""
+        try:
+            self._memory_cache.update(_read_unified_cache(self._get_cache_file()))
+        except Exception as exc:
+            logger.error("Error loading cache; category=%s", type(exc).__name__)
 
-                for key, item_data in cache_data.items():
-                    self._memory_cache[key] = UnifiedFoodItem(**item_data)
-
-                logger.info(f"Loaded {len(self._memory_cache)} items from cache")
-            except Exception as e:
-                logger.error(f"Error loading cache: {e}")
-
-    def _save_cache(self):
-        """Save cached food items to disk."""
+    def _save_cache(self) -> None:
+        """Replace only compatible files, and never stamp legacy data as current."""
+        temp_path: Path | None = None
         try:
             # Optional throttle via env (milliseconds)
             import os as _os
@@ -451,17 +712,58 @@ class UnifiedFoodDatabase:
                     if (now - last_save_ts) * 1000.0 < ms:
                         return
                     self._last_save_ts = now
-            cache_data = {key: asdict(item) for key, item in self._memory_cache.items()}
+            path = self._get_cache_file()
+            data: dict[str, object] = {"schema_version": _UNIFIED_CACHE_SCHEMA_VERSION}
+            for key, item in self._memory_cache.items():
+                row = asdict(item)
+                _check_unified_cache_row(key, row)
+                data[key] = row
+            with tempfile.NamedTemporaryFile(
+                mode="w",
+                encoding="utf-8",
+                dir=path.parent,
+                prefix=".unified_food_cache.",
+                suffix=".tmp",
+                delete=False,
+            ) as stream:
+                temp_path = Path(stream.name)
+                json.dump(data, stream, ensure_ascii=False, allow_nan=False)
+                stream.flush()
+                os.fsync(stream.fileno())
+            # Recheck even when a different process installed a file after initialization.
+            _read_unified_cache(path)
+            os.replace(temp_path, path)
+        except Exception as exc:
+            logger.error("Error saving cache; category=%s", type(exc).__name__)
+            if temp_path is not None:
+                try:
+                    temp_path.unlink(missing_ok=True)
+                except OSError:
+                    logger.error("Failed to clean incomplete unified cache file")
 
-            with open(self._get_cache_file(), "w", encoding="utf-8") as f:
-                json.dump(cache_data, f, indent=2, ensure_ascii=False)
+    def _cached_lookup(self, key: str) -> UnifiedFoodItem | None:
+        """Recheck mutable in-memory results before returning them to another caller."""
+        item = self._memory_cache.get(key)
+        if item is not None:
+            try:
+                _check_unified_cache_row(key, asdict(item))
+            except (TypeError, ValueError, OverflowError, RecursionError):
+                self._memory_cache.pop(key, None)
+                return None
+        return item
 
-            logger.info(f"Saved {len(cache_data)} items to cache")
-        except Exception as e:
-            logger.error(f"Error saving cache: {e}")
+    def _cache_lookup(self, key: str, item: UnifiedFoodItem, *, save: bool) -> None:
+        _check_unified_cache_row(key, asdict(item))
+        self._memory_cache[key] = item
+        if save:
+            self._save_cache()
 
     async def search_food(
-        self, query: str, prefer_source: str = "usda", save_cache: bool = True
+        self,
+        query: str,
+        prefer_source: str = "usda",
+        save_cache: bool = True,
+        use_memory_cache: bool = True,
     ) -> List[UnifiedFoodItem]:
         """
         RU: Поиск продуктов по названию.
@@ -471,67 +773,72 @@ class UnifiedFoodDatabase:
             query: Search query (e.g., "chicken breast")
             prefer_source: Preferred data source ("usda", "openfoodfacts")
             save_cache: Whether to save cache after search (default: True)
+            use_memory_cache: Whether to read or update the in-memory search cache
 
         Returns:
             List of unified food items
         """
-        # Check cache first
-        cache_key = f"search_{query.lower().strip()}"
-        if cache_key in self._memory_cache:
-            return [self._memory_cache[cache_key]]
+        # Keep source preferences isolated so one provider cannot satisfy a later
+        # request that explicitly selected the other provider.
+        normalized_query = query.lower().strip()
+        effective_prefer_source = prefer_source.strip().lower()
+        if effective_prefer_source not in ("usda", "openfoodfacts"):
+            return []
+        prefix = "search" if effective_prefer_source == "usda" else "off_search"
+        cache_key = f"{prefix}_{normalized_query}"
+        if use_memory_cache:
+            cached = self._cached_lookup(cache_key)
+            if cached is not None:
+                return [cached]
 
         results = []
 
-        if prefer_source == "usda":
+        if effective_prefer_source == "usda":
             # Search USDA first
             try:
                 usda_results = await self.usda_client.search_foods(query, page_size=5)
                 for usda_item in usda_results:
                     unified_item = UnifiedFoodItem.from_usda_item(usda_item)
                     results.append(unified_item)
-
-                    # Cache the best result
-                    if not self._memory_cache.get(cache_key):
-                        self._memory_cache[cache_key] = unified_item
-            except Exception:
-                logger.exception("Error searching USDA")
-
-        # When USDA is preferred and returned hits, enrich the top result with OFF using
-        # the shared resolver (USDA ranks above OFF per DEFAULT_SOURCE_PRIORITY).
-        if prefer_source == "usda" and results and self.off_client:
-            try:
-                off_results = await self.off_client.search_products(query, page_size=1)
-                if off_results:
-                    off_unified = UnifiedFoodItem.from_off_item(off_results[0])
-                    merged = UnifiedFoodItem.from_usda_and_off_merge(results[0], off_unified)
-                    results[0] = merged
-                    if cache_key in self._memory_cache:
-                        self._memory_cache[cache_key] = merged
             except Exception as exc:
-                logger.debug(
-                    "Unified DB: skipping USDA+OFF nutrition merge for query %r: %s",
-                    query,
-                    exc,
+                logger.error(
+                    "Unified DB USDA search failed; category=%s",
+                    type(exc).__name__,
                 )
-                # Drop stale search_* cache so a transient OFF failure can retry merge.
-                self._memory_cache.pop(cache_key, None)
 
+        # Ordinary search keeps the existing per-nutrient resolver and OFF fallback.
+        if effective_prefer_source == "usda" and results and self.off_client:
+            try:
+                supplemental = await self.off_client.search_products(query, page_size=1)
+                if supplemental:
+                    results[0] = UnifiedFoodItem.from_usda_and_off_merge(
+                        results[0], UnifiedFoodItem.from_off_item(supplemental[0])
+                    )
+            except Exception as exc:
+                logger.debug("Unified DB enrichment failed; category=%s", type(exc).__name__)
+                return results
+
+        # Only publish a completed result. OFF fallback belongs to this request,
+        # never to a later USDA lookup.
+        cacheable = bool(results) or effective_prefer_source == "openfoodfacts"
         # Search Open Food Facts if USDA results are empty or if preferred
-        if (prefer_source == "openfoodfacts" or not results) and self.off_client:
+        if (effective_prefer_source == "openfoodfacts" or not results) and self.off_client:
             try:
                 off_results = await self.off_client.search_products(query, page_size=5)
                 for off_item in off_results:
                     unified_item = UnifiedFoodItem.from_off_item(off_item)
                     results.append(unified_item)
+            except Exception as exc:
+                logger.error(
+                    "Unified DB Open Food Facts search failed; category=%s",
+                    type(exc).__name__,
+                )
 
-                    # Cache the best result
-                    if not self._memory_cache.get(cache_key):
-                        self._memory_cache[cache_key] = unified_item
-            except Exception as e:
-                logger.error(f"Error searching Open Food Facts: {e}")
-
-        if results and save_cache:
-            self._save_cache()
+        if results and cacheable and use_memory_cache:
+            try:
+                self._cache_lookup(cache_key, results[0], save=save_cache)
+            except (TypeError, ValueError, OverflowError, RecursionError):
+                logger.warning("Unified DB search result not cacheable")
 
         return results
 
@@ -540,32 +847,33 @@ class UnifiedFoodDatabase:
         RU: Получить продукт по ID источника.
         EN: Get food by source ID.
         """
+        if source not in ("usda", "openfoodfacts"):
+            return None
         cache_key = f"{source}_{food_id}"
-        if cache_key in self._memory_cache:
-            return self._memory_cache[cache_key]
+        cached = self._cached_lookup(cache_key)
+        if cached is not None:
+            return cached
 
         if source == "usda":
             try:
                 fdc_id = int(food_id)
                 usda_item = await self.usda_client.get_food_details(fdc_id)
-                if usda_item:
+                if usda_item and str(usda_item.fdc_id) == food_id:
                     unified_item = UnifiedFoodItem.from_usda_item(usda_item)
-                    self._memory_cache[cache_key] = unified_item
-                    self._save_cache()
+                    self._cache_lookup(cache_key, unified_item, save=True)
                     return unified_item
-            except ValueError:
-                logger.error(f"Invalid USDA FDC ID: {food_id}")
+            except (TypeError, ValueError, OverflowError, RecursionError):
+                logger.error("Invalid USDA FDC ID or detail evidence")
 
         elif source == "openfoodfacts" and self.off_client:
             try:
                 off_item = await self.off_client.get_product_details(food_id)
-                if off_item:
+                if off_item and off_item.code == food_id:
                     unified_item = UnifiedFoodItem.from_off_item(off_item)
-                    self._memory_cache[cache_key] = unified_item
-                    self._save_cache()
+                    self._cache_lookup(cache_key, unified_item, save=True)
                     return unified_item
             except Exception as e:
-                logger.error(f"Error fetching Open Food Facts item {food_id}: {e}")
+                logger.error("Open Food Facts detail request failed; category=%s", type(e).__name__)
 
         return None
 
@@ -579,19 +887,16 @@ class UnifiedFoodDatabase:
         # Check if we have cached common foods
         cache_file = self.cache_dir / "common_foods.json"
 
-        if cache_file.exists():
-            try:
-                with open(cache_file, "r", encoding="utf-8") as f:
-                    cache_data = json.load(f)
-
-                foods_db = {}
-                for key, item_data in cache_data.items():
-                    foods_db[key] = UnifiedFoodItem(**item_data)
-
-                logger.info(f"Loaded {len(foods_db)} common foods from cache")
+        try:
+            document = _read_cache_document(cache_file)
+            if document is not _MISSING:
+                foods_db = _require_flat_common_food_cache(document)
+                logger.info("Loaded %d common foods from cache", len(foods_db))
                 return foods_db
-            except Exception as e:
-                logger.error(f"Error loading common foods cache: {e}")
+        except CommonFoodsCacheAdmissionError:
+            raise
+        except (OSError, TypeError, ValueError, OverflowError, RecursionError):
+            raise CommonFoodsCacheAdmissionError("Invalid common-food cache") from None
 
         # Build common foods database from USDA
         common_searches = {
@@ -630,13 +935,12 @@ class UnifiedFoodDatabase:
                 if results:
                     # Take the first result (usually most relevant)
                     foods_db[standard_name] = results[0]
-                    logger.info(f"Found food for {standard_name}: {results[0].name}")
 
                 # Small delay to be respectful to the API (adjustable)
                 await asyncio.sleep(max(0.0, _sleep_ms / 1000.0))
 
             except Exception as e:
-                logger.error(f"Error fetching {standard_name}: {e}")
+                logger.error("Common-food lookup failed; category=%s", type(e).__name__)
                 continue
 
         # Save common foods cache
@@ -645,6 +949,228 @@ class UnifiedFoodDatabase:
             logger.info("Saved %d common foods to cache", len(foods_db))
 
         return foods_db
+
+    @staticmethod
+    def _validate_common_foods_envelope(envelope: object) -> Dict[str, UnifiedFoodItem]:
+        """Validate the complete versioned local snapshot before menu projection."""
+        if type(envelope) is not dict or set(envelope) != _COMMON_FOODS_ENVELOPE_FIELDS:
+            raise CommonFoodsCacheAdmissionError("Invalid common-food cache envelope fields")
+        if envelope["schema_version"] != COMMON_FOODS_CACHE_SCHEMA_VERSION:
+            raise CommonFoodsCacheAdmissionError("Unsupported common-food cache schema")
+        if envelope["manifest_version"] != COMMON_FOODS_MANIFEST_VERSION:
+            raise CommonFoodsCacheAdmissionError("Stale common-food manifest version")
+
+        items = envelope["items"]
+        if type(items) is not dict or set(items) != set(COMMON_FOODS_MANIFEST):
+            raise CommonFoodsCacheAdmissionError("Common-food membership is not exact")
+
+        admitted: Dict[str, UnifiedFoodItem] = {}
+        source_identities: set[tuple[str, str]] = set()
+        admitted_evidence_pairs: set[tuple[str, str]] = set()
+        for standard_name in COMMON_FOODS_MANIFEST:
+            item = items[standard_name]
+            if type(item) is not dict or set(item) != _COMMON_FOOD_ITEM_FIELDS:
+                raise CommonFoodsCacheAdmissionError(
+                    f"Invalid common-food item fields for {standard_name}"
+                )
+
+            string_fields = ("name", "source", "source_id")
+            if any(
+                type(item[field]) is not str or not item[field].strip() for field in string_fields
+            ):
+                raise CommonFoodsCacheAdmissionError(
+                    f"Invalid common-food identity shape for {standard_name}"
+                )
+            if len(item["name"]) > 500:
+                raise CommonFoodsCacheAdmissionError("Common-food name is too long")
+            source_identity = (item["source"], item["source_id"])
+            if source_identity in source_identities:
+                raise CommonFoodsCacheAdmissionError(
+                    "Duplicate common-food source identity across manifest slots"
+                )
+            source_identities.add(source_identity)
+            category = item["category"]
+            if category is not None and type(category) is not str:
+                raise CommonFoodsCacheAdmissionError(
+                    f"Invalid common-food category shape for {standard_name}"
+                )
+            if any(
+                type(item[field]) is not list
+                or any(type(value) is not str for value in item[field])
+                for field in ("tags", "availability_regions")
+            ):
+                raise CommonFoodsCacheAdmissionError(
+                    f"Invalid common-food list shape for {standard_name}"
+                )
+
+            nutrients = item["nutrients_per_100g"]
+            if (
+                type(nutrients) is not dict
+                or not nutrients
+                or any(
+                    type(key) is not str
+                    or not key.strip()
+                    or not _has_finite_numeric_shape(value)
+                    or value < 0.0
+                    for key, value in nutrients.items()
+                )
+            ):
+                raise CommonFoodsCacheAdmissionError(
+                    f"Invalid common-food nutrient shape for {standard_name}"
+                )
+            if any(key.endswith("_g") and value > 100.0 for key, value in nutrients.items()) or (
+                nutrients.get("protein_g", 0.0) <= 0.0 and nutrients.get("fat_g", 0.0) <= 0.0
+            ):
+                raise CommonFoodsCacheAdmissionError(
+                    f"Invalid common-food macronutrient bounds for {standard_name}"
+                )
+
+            cost = item["cost_per_100g"]
+            confidence = item["nutrition_confidence"]
+            if (
+                not _has_finite_numeric_shape(cost)
+                or not _has_finite_numeric_shape(confidence)
+                or cost < 0.0
+                or not 0.0 < confidence <= 1.0
+            ):
+                raise CommonFoodsCacheAdmissionError(
+                    f"Invalid common-food numeric shape for {standard_name}"
+                )
+
+            nutrition_inputs = item["nutrition_inputs"]
+            if type(nutrition_inputs) is not list or not nutrition_inputs:
+                raise CommonFoodsCacheAdmissionError(
+                    f"Missing common-food nutrition evidence for {standard_name}"
+                )
+            item_evidence_pairs: set[tuple[str, str]] = set()
+            source_id_is_bound = False
+            for nutrition_input in nutrition_inputs:
+                input_nutrients = (
+                    nutrition_input.get("nutrients") if type(nutrition_input) is dict else None
+                )
+                raw_payload = (
+                    nutrition_input.get("raw_payload") if type(nutrition_input) is dict else None
+                )
+                if (
+                    type(nutrition_input) is not dict
+                    or set(nutrition_input) != _NUTRITION_INPUT_FIELDS
+                    or type(nutrition_input["source"]) is not str
+                    or not nutrition_input["source"].strip()
+                    or (
+                        nutrition_input["record_id"] is not None
+                        and (
+                            type(nutrition_input["record_id"]) is not str
+                            or not nutrition_input["record_id"].strip()
+                        )
+                    )
+                    or (
+                        nutrition_input["version_ref"] is not None
+                        and (
+                            type(nutrition_input["version_ref"]) is not str
+                            or not nutrition_input["version_ref"].strip()
+                        )
+                    )
+                    or type(input_nutrients) is not dict
+                    or not input_nutrients
+                    or any(
+                        type(key) is not str
+                        or not key.strip()
+                        or not _has_finite_numeric_shape(value)
+                        or value < 0.0
+                        for key, value in input_nutrients.items()
+                    )
+                    or type(raw_payload) is not dict
+                    or any(
+                        type(key) is not str
+                        or not key.strip()
+                        or not (
+                            value is None
+                            or type(value) is str
+                            or (type(value) in (int, float) and _has_finite_numeric_shape(value))
+                        )
+                        for key, value in raw_payload.items()
+                    )
+                ):
+                    raise CommonFoodsCacheAdmissionError(
+                        f"Invalid common-food nutrition evidence for {standard_name}"
+                    )
+
+                record_id = nutrition_input["record_id"]
+                if record_id is not None:
+                    evidence_pair = (
+                        nutrition_input["source"].strip().lower(),
+                        record_id.strip(),
+                    )
+                    if evidence_pair in item_evidence_pairs:
+                        raise CommonFoodsCacheAdmissionError(
+                            f"Duplicate common-food nutrition evidence for {standard_name}"
+                        )
+                    if evidence_pair in admitted_evidence_pairs:
+                        raise CommonFoodsCacheAdmissionError(
+                            "Duplicate common-food nutrition evidence across manifest slots"
+                        )
+                    item_evidence_pairs.add(evidence_pair)
+                    if _has_exact_canonical_provider_record_identity(
+                        item_source=item["source"],
+                        item_source_id=item["source_id"],
+                        evidence_source=nutrition_input["source"],
+                        evidence_record_id=record_id,
+                    ):
+                        source_id_is_bound = True
+
+            if (
+                not source_id_is_bound
+                or item["source"] != "USDA FoodData Central"
+                or len(nutrition_inputs) != 1
+            ):
+                raise CommonFoodsCacheAdmissionError(
+                    f"Common-food source identity is not bound to evidence for {standard_name}"
+                )
+            if (
+                item["source_id"] != str(COMMON_FOODS_MANIFEST[standard_name])
+                or nutrition_inputs[0]["version_ref"] != SR_LEGACY_PUBLICATION_DATE
+                or nutrition_inputs[0]["raw_payload"] != {"data_type": SR_LEGACY_DATA_TYPE}
+            ):
+                raise CommonFoodsCacheAdmissionError("Common-food manifest identity mismatch")
+            admitted_evidence_pairs.update(item_evidence_pairs)
+
+            provenance = item["nutrition_provenance"]
+            nutrient_confidence = item["nutrition_nutrient_confidence"]
+            if (
+                type(provenance) is not dict
+                or not provenance
+                or any(
+                    type(key) is not str
+                    or not key.strip()
+                    or type(value) is not str
+                    or not value.strip()
+                    for key, value in provenance.items()
+                )
+                or type(nutrient_confidence) is not dict
+                or set(nutrient_confidence) != set(provenance)
+                or not set(provenance).issubset(nutrients)
+                or any(
+                    not _has_finite_numeric_shape(value) or not 0.0 < value <= 1.0
+                    for value in nutrient_confidence.values()
+                )
+            ):
+                raise CommonFoodsCacheAdmissionError(
+                    f"Invalid common-food provenance evidence for {standard_name}"
+                )
+
+            try:
+                _require_utf8(item)
+            except UnicodeEncodeError:
+                raise CommonFoodsCacheAdmissionError("Invalid common-food text") from None
+            candidate = UnifiedFoodItem(**deepcopy(item))
+            if not _nutrition_replays(candidate):
+                raise CommonFoodsCacheAdmissionError(
+                    f"Common-food nutrition evidence does not replay for {standard_name}"
+                )
+
+            admitted[standard_name] = candidate
+
+        return admitted
 
     async def close(self) -> None:
         """Close all API clients."""
@@ -722,154 +1248,20 @@ def get_cached_common_foods_snapshot() -> Dict[str, UnifiedFoodItem]:
     if instance is None:
         return _reject_cached_common_foods("instance_unconfigured")
     cache_file = instance.cache_dir / "common_foods.json"
-    if not cache_file.is_file():
-        return _reject_cached_common_foods("cache_file_missing")
     try:
-        raw_payload = json.loads(cache_file.read_text(encoding="utf-8"))
-    except (OSError, UnicodeError, json.JSONDecodeError):
-        return _reject_cached_common_foods("cache_unreadable_or_invalid_json")
-    if not isinstance(raw_payload, dict):
-        return _reject_cached_common_foods("payload_not_object")
-
-    validated: Dict[str, UnifiedFoodItem] = {}
-    try:
-        for key, raw_item in raw_payload.items():
-            if not isinstance(key, str) or not key or not isinstance(raw_item, dict):
-                return _reject_cached_common_foods("entry_identity_or_shape_invalid")
-            raw_name = raw_item.get("name")
-            if type(raw_name) is not str or len(raw_name) > 500 or not raw_name.strip():
-                return _reject_cached_common_foods("item_name_invalid")
-            item = UnifiedFoodItem(**deepcopy(raw_item))
-            if any(
-                not isinstance(value, str) or not value.strip()
-                for value in (item.source, item.source_id)
-            ):
-                return _reject_cached_common_foods("item_identity_invalid")
-            if not isinstance(item.nutrients_per_100g, dict) or not item.nutrients_per_100g:
-                return _reject_cached_common_foods("nutrients_shape_invalid")
-            for nutrient, raw_value in item.nutrients_per_100g.items():
-                if not isinstance(nutrient, str) or not nutrient:
-                    return _reject_cached_common_foods("nutrient_identity_invalid")
-                if isinstance(raw_value, bool) or not isinstance(raw_value, (int, float)):
-                    return _reject_cached_common_foods("nutrient_value_type_invalid")
-                value = float(raw_value)
-                if not math.isfinite(value) or value < 0:
-                    return _reject_cached_common_foods("nutrient_value_range_invalid")
-            if (
-                isinstance(item.cost_per_100g, bool)
-                or not isinstance(item.cost_per_100g, (int, float))
-                or not math.isfinite(float(item.cost_per_100g))
-                or float(item.cost_per_100g) < 0
-            ):
-                return _reject_cached_common_foods("cost_invalid")
-            if not isinstance(item.tags, list) or not all(
-                isinstance(tag, str) for tag in item.tags
-            ):
-                return _reject_cached_common_foods("tags_invalid")
-            if not isinstance(item.availability_regions, list) or not all(
-                isinstance(region, str) for region in item.availability_regions
-            ):
-                return _reject_cached_common_foods("availability_regions_invalid")
-            if item.category is not None and not isinstance(item.category, str):
-                return _reject_cached_common_foods("category_invalid")
-            if (
-                not isinstance(item.nutrition_inputs, list)
-                or not item.nutrition_inputs
-                or not all(
-                    isinstance(value, dict) and bool(value) for value in item.nutrition_inputs
-                )
-            ):
-                return _reject_cached_common_foods("nutrition_inputs_missing_or_invalid")
-            nutrient_names = set(item.nutrients_per_100g)
-            validated_input_rows: list[dict[str, object]] = []
-            raw_nutrient_union: set[str] = set()
-            for raw_input in item.nutrition_inputs:
-                raw_source = raw_input.get("source")
-                if not isinstance(raw_source, str) or not raw_source.strip():
-                    return _reject_cached_common_foods("nutrition_input_source_invalid")
-                raw_nutrients = raw_input.get("nutrients")
-                if not isinstance(raw_nutrients, Mapping) or not raw_nutrients:
-                    return _reject_cached_common_foods(
-                        "nutrition_input_nutrients_missing_or_invalid"
-                    )
-                validated_raw_nutrients: dict[str, float] = {}
-                for raw_nutrient, raw_value in raw_nutrients.items():
-                    if not isinstance(raw_nutrient, str) or not raw_nutrient.strip():
-                        return _reject_cached_common_foods(
-                            "nutrition_input_nutrient_identity_invalid"
-                        )
-                    if isinstance(raw_value, bool) or not isinstance(raw_value, (int, float)):
-                        return _reject_cached_common_foods(
-                            "nutrition_input_nutrient_value_type_invalid"
-                        )
-                    numeric_value = float(raw_value)
-                    if not math.isfinite(numeric_value) or numeric_value < 0:
-                        return _reject_cached_common_foods(
-                            "nutrition_input_nutrient_value_range_invalid"
-                        )
-                    validated_raw_nutrients[raw_nutrient] = numeric_value
-                raw_nutrient_union.update(validated_raw_nutrients)
-                validated_input = deepcopy(raw_input)
-                validated_input["source"] = raw_source
-                validated_input["nutrients"] = validated_raw_nutrients
-                validated_input_rows.append(validated_input)
-            if not nutrient_names <= raw_nutrient_union:
-                return _reject_cached_common_foods("nutrition_input_coverage_invalid")
-            if (
-                not isinstance(item.nutrition_provenance, dict)
-                or set(item.nutrition_provenance) != nutrient_names
-                or not all(
-                    isinstance(name, str) and isinstance(value, str) and bool(value.strip())
-                    for name, value in item.nutrition_provenance.items()
-                )
-            ):
-                return _reject_cached_common_foods("nutrition_provenance_coverage_invalid")
-            if (
-                not isinstance(item.nutrition_nutrient_confidence, dict)
-                or set(item.nutrition_nutrient_confidence) != nutrient_names
-            ):
-                return _reject_cached_common_foods("nutrient_confidence_coverage_invalid")
-            for name, raw_confidence in item.nutrition_nutrient_confidence.items():
-                if not isinstance(name, str) or isinstance(raw_confidence, bool):
-                    return _reject_cached_common_foods("nutrient_confidence_identity_invalid")
-                if not isinstance(raw_confidence, (int, float)):
-                    return _reject_cached_common_foods("nutrient_confidence_type_invalid")
-                confidence = float(raw_confidence)
-                if not math.isfinite(confidence) or not 0 < confidence <= 1:
-                    return _reject_cached_common_foods("nutrient_confidence_range_invalid")
-            if (
-                isinstance(item.nutrition_confidence, bool)
-                or not isinstance(item.nutrition_confidence, (int, float))
-                or not math.isfinite(float(item.nutrition_confidence))
-                or not 0 < float(item.nutrition_confidence) <= 1
-            ):
-                return _reject_cached_common_foods("overall_confidence_invalid")
-            rebuilt_inputs = nutrition_inputs_from_unified_wire(
-                nutrition_inputs_wire=validated_input_rows,
-                nutrients_per_100g={},
-                fallback_source="estimate",
-                record_id=item.source_id,
-            )
-            resolved = merge_wire_nutrition_sources(
-                primary_inputs=rebuilt_inputs,
-                secondary_inputs=[],
-                nutrient_keys=sorted(nutrient_names),
-            )
-            published_nutrients = {
-                nutrient: float(value) for nutrient, value in item.nutrients_per_100g.items()
-            }
-            if dict(resolved.nutrients) != published_nutrients:
-                return _reject_cached_common_foods("resolved_nutrients_mismatch")
-            if dict(resolved.provenance) != item.nutrition_provenance:
-                return _reject_cached_common_foods("resolved_provenance_mismatch")
-            if dict(resolved.nutrient_confidence) != item.nutrition_nutrient_confidence:
-                return _reject_cached_common_foods("resolved_nutrient_confidence_mismatch")
-            if resolved.confidence != float(item.nutrition_confidence):
-                return _reject_cached_common_foods("resolved_overall_confidence_mismatch")
-            validated[key] = deepcopy(item)
-    except (TypeError, ValueError, OverflowError):
-        return _reject_cached_common_foods("entry_model_invalid")
-    return validated
+        envelope = _read_cache_document(cache_file)
+        if envelope is _MISSING:
+            return _reject_cached_common_foods("cache_file_missing")
+        return UnifiedFoodDatabase._validate_common_foods_envelope(envelope)
+    except (
+        OSError,
+        TypeError,
+        ValueError,
+        OverflowError,
+        RecursionError,
+        CommonFoodsCacheAdmissionError,
+    ):
+        return _reject_cached_common_foods("cache_unreadable_or_invalid_snapshot")
 
 
 async def get_unified_food_db() -> UnifiedFoodDatabase:

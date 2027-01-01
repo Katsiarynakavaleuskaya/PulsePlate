@@ -25,6 +25,7 @@ import httpx
 
 from core.units import iu_vitd_from_ug
 
+from ._provider_logging import private_provider_request
 from ._testing import is_test_runtime
 
 logger = logging.getLogger(__name__)
@@ -286,7 +287,8 @@ class USDAClient:
                 "sortOrder": "asc",
             }
 
-            response = await self.client.post(url, json=payload, headers=self._headers())
+            with private_provider_request():
+                response = await self.client.post(url, json=payload, headers=self._headers())
             response.raise_for_status()
             data = response.json(parse_float=str)
 
@@ -296,7 +298,10 @@ class USDAClient:
                 if food_item:
                     foods.append(food_item)
 
-            logger.info("USDA search succeeded; result_count=%d", len(foods))
+            logger.info(
+                "USDA request succeeded; operation=search_foods; result_count=%d",
+                len(foods),
+            )
             return foods
 
         except Exception as e:
@@ -318,12 +323,18 @@ class USDAClient:
             return None
         try:
             url = f"{self.BASE_URL}/food/{fdc_id}"
-            response = await self.client.get(url, headers=self._headers())
+            with private_provider_request():
+                response = await self.client.get(url, headers=self._headers())
             response.raise_for_status()
             data = response.json(parse_float=str)
 
             item = self._parse_food_item(data)
-            return item if item is not None and item.fdc_id == fdc_id else None
+            accepted = item is not None and item.fdc_id == fdc_id
+            logger.info(
+                "USDA request succeeded; operation=get_food_details; result_count=%d",
+                int(accepted),
+            )
+            return item if accepted else None
 
         except Exception as e:
             _log_network_error("USDA food details", e)
@@ -351,7 +362,8 @@ class USDAClient:
                 "nutrients": list(_ID_BY_NUMBER),
             }
 
-            response = await self.client.post(url, json=payload, headers=self._headers())
+            with private_provider_request():
+                response = await self.client.post(url, json=payload, headers=self._headers())
             response.raise_for_status()
             data = response.json(parse_float=str)
 
@@ -361,6 +373,12 @@ class USDAClient:
                 if food_item and food_item.fdc_id in selected:
                     foods.append(food_item)
 
+            logger.info(
+                "USDA request succeeded; operation=get_multiple_foods; "
+                "result_count=%d; batch_count=%d",
+                len(foods),
+                len(selected),
+            )
             return foods
 
         except Exception as e:
@@ -467,7 +485,9 @@ class USDAClient:
             )
 
         except Exception as e:
-            logger.warning("USDA item parse failed; category=%s", type(e).__name__)
+            logger.warning(
+                "USDA item parse failed; operation=parse_food_item; category=%s", type(e).__name__
+            )
             return None
 
     async def close(self) -> None:
