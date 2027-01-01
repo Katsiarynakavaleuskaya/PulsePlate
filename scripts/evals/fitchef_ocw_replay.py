@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 import math
-from dataclasses import asdict, dataclass, fields, replace
+from dataclasses import asdict, dataclass, fields, is_dataclass, replace
 from datetime import date, datetime
 from typing import cast, get_args, get_type_hints
 
@@ -144,9 +144,9 @@ def _native(value: object, name: str = "") -> object:
         ):
             raise ValueError("fields")
         return {key: _native(child, key) for key, child in vars(model).items()}
-    if type(value) is DailyEstimate:
+    if type(value) is DailyEstimate and is_dataclass(value):
         if any(type(key) is not str for key in vars(value)) or vars(value).keys() != {
-            field.name for field in fields(DailyEstimate)
+            field.name for field in fields(value)
         }:
             raise ValueError("fields")
         return {key: _native(child, key) for key, child in vars(value).items()}

@@ -67,13 +67,14 @@ class CognitiveStateV1:
 
     @property
     def snapshot_id(self) -> str:
-        return fingerprint_payload(
+        digest: str = fingerprint_payload(
             {
                 "schema_version": self.schema_version,
                 "policy_version": self.policy_version,
                 "fields": self.projection(),
             }
         )
+        return digest
 
 
 @dataclass(frozen=True, slots=True)
