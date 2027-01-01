@@ -5,7 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 from copy import deepcopy
-from dataclasses import asdict
+from dataclasses import asdict, replace
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import NamedTuple, cast
@@ -18,6 +18,7 @@ from app.schemas.user_coaching_state import (
     AdherenceSnapshot,
     CoachingGoalAuthoritySnapshotV1,
     CoachingGoalStatus,
+    FitChefCoachingScenario,
     MarkovCoachingOrchestrationResultV1,
     UserCoachingStateV1,
 )
@@ -31,9 +32,13 @@ from core.evidence.federation import (
     build_evidence_projection,
     select_claim_neighborhood,
 )
-from core.evidence.fingerprints import fingerprint_payload
+from core.evidence.fingerprints import JsonValue, fingerprint_payload
 from core.evidence.relations import parse_snapshot
-from scripts.orchestration.qoder_dispatch_bridge import build_ocw_evidence_attachment
+from scripts.evals import fitchef_ocw_replay as ocw
+from scripts.orchestration.qoder_dispatch_bridge import (
+    build_ocw_evidence_attachment,
+    validate_ocw_wire_size,
+)
 
 # BEGIN OCW REFERENCE
 VERSION = "OCW-1B-AC-v1"
@@ -390,3 +395,562 @@ def test_A08_source_owner(body: str | None, status: str) -> None:
     )
     assert attachment["authority_granted"] is False
     assert attachment["answer_change_allowed"] is False
+
+
+class Sample(NamedTuple):
+    expected: ocw.Expected
+    observed: ocw.Observed
+    reference: ocw.ReferenceStep
+
+
+def _reference(name: str) -> dict[str, JsonValue]:
+    """Literal test expectations, independent of both projection and replay."""
+    decision = DECISIONS[name]
+    goal = _goal(name)
+    loaded = name in ("A06-insufficient", "A06-sufficient")
+    source = "invalid_degraded" if name == "A05-degraded" else "loaded" if loaded else "default"
+    return {
+        "goal_status": goal.status,
+        "goal_active": goal.status == "active",
+        "goal_source": goal.source,
+        "goal_data_status": goal.data_status,
+        "goal_revision": 1 if goal.goal_ref else None,
+        "observation_count": 4 if loaded else 0,
+        "source_status": source,
+        "needs_more_data": name != "A06-sufficient",
+        "adherence_confidence": 0.6 if loaded else 0.35,
+        "adherence_confidence_source": "v1:adherence",
+        "daily_incomplete_probability": 1 / 3 if name == "A06-prior-with-daily" else None,
+        "decision_status": decision.status,
+        "no_intervention_reason": decision.abstention,
+        "transition_state": decision.transition,
+        "recommended_scenario": decision.scenario,
+        "plan_reasons": decision.reasons,
+        "planner_confidence": decision.confidence,
+        "planner_confidence_source": (
+            None if decision.confidence is None else "markov_transition_v1"
+        ),
+        "state_degraded": decision.state_degraded,
+        "planner_degraded": decision.planner_degraded,
+        "degrade_reasons": decision.degraded,
+        "evidence.lookup": "no_attachment",
+        "evidence.input_fingerprint": None,
+        "evidence.result_fingerprint": None,
+        "evidence.content_statuses": (),
+        "evidence.body_fingerprints": (),
+        "evidence.current_contradicted": 0,
+        "evidence.current_invalidated": 0,
+        "evidence.historical_contradicted": 0,
+        "evidence.historical_invalidated": 0,
+    }
+
+
+def _sample(
+    monkeypatch: pytest.MonkeyPatch,
+    name: str = "A03-active",
+    *,
+    step: int = 1,
+    changes: tuple[str, ...] = (),
+) -> Sample:
+    goal = _goal(name)
+    binding = ocw.Binding(
+        scope=f"{MARKER}:scope",
+        step=step,
+        subject=SUBJECT,
+        goal_ref=goal.goal_ref,
+        goal_version_ref=goal.goal_version_ref,
+        assembled_at=STAMP.isoformat(),
+        shadow_enabled=name != "A05-disabled",
+        allowed_scenarios=() if name == "A05-empty" else None,
+    )
+    captured = _capture(name, monkeypatch)
+    digest = fingerprint_payload(captured.model_dump(mode="json"))
+    return Sample(
+        ocw.Expected(binding, digest),
+        ocw.Observed(replace(binding), step - 1 or None, captured.model_copy(deep=True)),
+        ocw.ReferenceStep(step, _reference(name), changes),
+    )
+
+
+def _with_graph(
+    sample: Sample,
+    *,
+    lookup: tuple[str, str, str] = LOOKUPS[-1],
+    history: bool = True,
+    body: tuple[str | None, str] = BODIES[0],
+) -> Sample:
+    claim, period, expected_lookup = lookup
+    projection = _projection(history=history)
+    graph = select_claim_neighborhood(
+        projection, claim_ref=claim, context_ref=CONTEXT, time_scope=period
+    )
+    text, status = body
+    expected = _expected_invocation(graph, text)
+    cast(dict[str, object], expected["binding"])["run_id"] = f"run-{sample.reference.step}"
+    observed = {**deepcopy(expected), "authority_granted": False, "answer_change_allowed": False}
+    selected = tuple(history and asset.use_kind == "evidence" for asset in graph.assets)
+    digest = (
+        None
+        if not text or not text.strip()
+        else "sha256:" + hashlib.sha256(text.encode()).hexdigest()
+    )
+    values: dict[str, JsonValue] = {
+        **sample.reference.values,
+        "evidence.lookup": expected_lookup,
+        "evidence.input_fingerprint": projection.snapshot.input_fingerprint,
+        "evidence.result_fingerprint": graph.result_fingerprint,
+        "evidence.content_statuses": tuple(status if use else "missing" for use in selected),
+        "evidence.body_fingerprints": tuple(digest if use else None for use in selected),
+        "evidence.current_contradicted": int(expected_lookup == "present"),
+        "evidence.historical_invalidated": int(history),
+    }
+    return Sample(
+        replace(sample.expected, invocation=expected),
+        replace(sample.observed, projection=projection, evidence=observed),
+        replace(sample.reference, values=values),
+    )
+
+
+def _run(
+    *samples: Sample, baseline: tuple[ocw.ReferenceStep, ...] | None = None
+) -> ocw.ReplayReport:
+    report = ocw.replay_fitchef(
+        enabled=True,
+        expected=tuple(sample.expected for sample in samples),
+        observed=tuple(sample.observed for sample in samples),
+        reference=baseline if baseline is not None else tuple(s.reference for s in samples),
+    )
+    assert report is not None
+    return report
+
+
+def _clean(*samples: Sample) -> ocw.ReplayReport:
+    report = _run(*samples)
+    data = json.loads(report.encoded)
+    assert data["differences"] == [] and data["first_difference"] is None
+    assert data["authority_granted"] is False and data["answer_change_allowed"] is False
+    assert len(data["steps"]) == len(samples)
+    assert MARKER.encode() not in report.encoded and str(SUBJECT).encode() not in report.encoded
+    return report
+
+
+def test_A01_disabled_reads_nothing(monkeypatch: pytest.MonkeyPatch) -> None:
+    sample = _sample(monkeypatch)
+    before = deepcopy(sample)
+    graph = Mock(side_effect=AssertionError)
+    monkeypatch.setattr(ocw, "select_claim_neighborhood", graph)
+    assert (
+        ocw.replay_fitchef(
+            expected=(sample.expected,), observed=(sample.observed,), reference=(sample.reference,)
+        )
+        is None
+    )
+    assert sample == before
+
+    class Unreadable:
+        def __getattribute__(self, name: str) -> object:
+            raise AssertionError(name)
+
+    sentinel = Unreadable()
+
+    def call(flag: object) -> ocw.ReplayReport | None:
+        return ocw.replay_fitchef(
+            enabled=cast(bool, flag),
+            expected=cast(tuple[ocw.Expected, ...], sentinel),
+            observed=cast(tuple[ocw.Observed, ...], sentinel),
+            reference=cast(tuple[ocw.ReferenceStep, ...], sentinel),
+        )
+
+    assert (call(False), graph.call_count) == DISABLED
+    for flag in (1, 0):
+        with pytest.raises(ValueError, match="^enabled_type$"):
+            call(flag)
+    graph.assert_not_called()
+
+
+@pytest.mark.parametrize("name", tuple(DECISIONS))
+def test_replay_decisions(name: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    sample = _sample(monkeypatch, name)
+    before = deepcopy(sample)
+    state = _clean(sample).transitions[0].state
+    assert sample == before
+    assert "goal_confidence" not in state.projection()
+    if name == "A06-prior-with-daily":
+        assert state.daily_incomplete_probability == 1 / 3
+        assert state.observation_count == 0
+
+
+@pytest.mark.parametrize("lookup", LOOKUPS, ids=[item[2] for item in LOOKUPS])
+def test_A07_replay_lookup(lookup: tuple[str, str, str], monkeypatch: pytest.MonkeyPatch) -> None:
+    _clean(_with_graph(_sample(monkeypatch), lookup=lookup, history=False))
+
+
+@pytest.mark.parametrize("body", BODIES)
+def test_A08_replay_source(body: tuple[str | None, str], monkeypatch: pytest.MonkeyPatch) -> None:
+    sample = _with_graph(_sample(monkeypatch), body=body)
+    before = deepcopy(sample)
+    report = _clean(sample)
+    assert sample == before
+    assert report.transitions[0].state.evidence.current_contradicted == 1
+    assert report.transitions[0].state.evidence.historical_invalidated == 1
+    if body[0] and body[0].strip():
+        assert body[0].encode() not in report.encoded
+
+
+@pytest.mark.parametrize(("start", "end", "changes"), TRANSITIONS)
+def test_ordered_changes(
+    start: str, end: str, changes: tuple[str, ...], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def observation(label: str, step: int) -> Sample:
+        if label in DECISIONS:
+            name = label
+        else:
+            name = "A03-paused" if label == "A09-paused-N05" else "A03-active"
+        sample = _sample(monkeypatch, name, step=step, changes=changes if step == 2 else ())
+        if label in DECISIONS:
+            return sample
+        return _with_graph(sample, body=BODIES[-1] if label.endswith("N05") else BODIES[-2])
+
+    a, b = observation(start, 1), observation(end, 2)
+    report = _clean(a, b)
+    assert _run(a, b).encoded == report.encoded
+    first, second = report.transitions
+    assert second.changed_fields == changes
+    assert second.previous_snapshot_id == first.snapshot_id
+    if not changes:
+        assert first.snapshot_id == second.snapshot_id
+        assert first.event_key != second.event_key
+        assert first.invocation_fingerprint != second.invocation_fingerprint
+    if changes == ("evidence.body_fingerprints",):
+        assert a.observed.result.transition_plan == b.observed.result.transition_plan
+
+
+def test_A10_raw_bounds_and_duplicates(monkeypatch: pytest.MonkeyPatch) -> None:
+    one = _with_graph(_sample(monkeypatch))
+    baseline = (one.reference,)
+    assert _run(one, one, baseline=baseline).encoded == _run(one).encoded
+    for length in ACCEPTED_LENGTHS:
+        _clean(*(_sample(monkeypatch, step=i + 1) for i in range(length)))
+    for length in REJECTED_LENGTHS:
+        with pytest.raises(ValueError, match="^step_count$"):
+            _run(*((one,) * length), baseline=baseline)
+    second = _sample(monkeypatch, step=2)
+    other = deepcopy(one)
+    assert other.expected.invocation is not None and other.observed.evidence is not None
+    for material in (other.expected.invocation, other.observed.evidence):
+        cast(dict[str, object], material["binding"])["run_id"] = "other-run"
+    for case, rows in (
+        ("duplicate_conflict", (one, other)),
+        ("gap", (second,)),
+        ("reversal", (one, second, one)),
+        ("wrong_previous", (one._replace(observed=replace(one.observed, previous_step=0)),)),
+    ):
+        with pytest.raises(ValueError) as error:
+            _run(*rows, baseline=baseline)
+        assert error.value.args == (REPLAY_ERRORS[case],)
+
+
+def _reject(sample: Sample, code: str = "observation_invalid") -> None:
+    with pytest.raises(ValueError) as error:
+        _run(sample)
+    assert error.value.args == (code,)
+    assert error.value.__context__ is None
+
+
+@pytest.mark.parametrize("mutation", BINDING_MUTATIONS)
+def test_A11_independent_bindings(mutation: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    case = _with_graph(_sample(monkeypatch), body=BODIES[-1])
+    _clean(case)
+    row = case.observed
+    state = row.result.coaching_state
+    evidence = row.evidence
+    assert evidence is not None
+    binding = cast(dict[str, object], evidence["binding"])
+    if mutation == "subject":
+        state = state.model_copy(update={"user_id": SUBJECT + 1})
+    elif mutation == "revision":
+        goal = state.goal.model_copy(update={"goal_version_ref": "other"})
+        state = state.model_copy(update={"goal": goal})
+    elif mutation == "time":
+        state = state.model_copy(update={"assembled_at": STAMP.replace(hour=8)})
+    elif mutation == "step":
+        row = replace(row, binding=replace(row.binding, step=2))
+    elif mutation == "allowed_scenarios":
+        row = replace(row, binding=replace(row.binding, allowed_scenarios=()))
+    elif mutation == "shadow_enabled":
+        row = replace(row, binding=replace(row.binding, shadow_enabled=False))
+    elif mutation == "result":
+        # A genuine, internally consistent result under a different allowed set.
+        row = replace(row, result=_capture("A05-empty", monkeypatch))
+    elif mutation == "invocation":
+        binding["run_id"] = MARKER
+    elif mutation == "source":
+        sources = cast(list[dict[str, object]], evidence["sources"])
+        next(item for item in sources if item["content"])["content"] = MARKER
+    elif mutation == "fingerprint":
+        binding["result_fingerprint"] = fingerprint_payload(MARKER)
+    elif mutation == "authority":
+        evidence["authority_granted"] = 0
+    else:
+        assert mutation == "answer_change"
+        evidence["answer_change_allowed"] = 0
+    result = row.result.model_copy(update={"coaching_state": state})
+    _reject(case._replace(observed=replace(row, result=result)))
+
+
+@pytest.mark.parametrize(
+    ("field", "value"),
+    (
+        ("confidence", float("nan")),
+        ("risk_slip", float("inf")),
+        ("alpha", float("-inf")),
+        ("confidence", 1.1),
+        ("confidence", -0.01),
+        ("confidence", "0.35"),
+        ("confidence", True),
+        ("needs_more_data", 1),
+        ("n", False),
+        (MARKER, "unexpected"),
+    ),
+)
+def test_A11_native_admission(field: str, value: object, monkeypatch: pytest.MonkeyPatch) -> None:
+    case = _sample(monkeypatch)
+    _clean(case)
+    state = case.observed.result.coaching_state
+    object.__setattr__(state.adherence, field, value)
+    _reject(case)
+
+
+@pytest.mark.parametrize(
+    ("name", "target", "field", "value"),
+    (
+        ("A03-active", "transition_plan", "confidence", 0.5),
+        ("A03-active", "transition_plan", "recommended_scenario", "slip_support"),
+        ("A03-active", "prompt_safe_context", "safety_labels", ()),
+        ("A03-active", "decision_trace", "trace_version", "other"),
+        ("A03-active", "decision_trace", "degrade_reasons", []),
+        ("A03-active", "coaching_state", "coaching_urgency", 1.0),
+        ("A03-active", "coaching_state", "coaching_urgency", object()),
+        ("A05-disabled", "decision_trace", "recommended_scenario", "mascot_insight"),
+        ("A05-failure", "decision_trace", "confidence", 0.5),
+        ("A05-failure", "decision_trace", "degrade_reasons", ("planner_unavailable",) * 2),
+    ),
+)
+def test_A11_no_silent_repair(
+    name: str, target: str, field: str, value: object, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    case = _sample(monkeypatch, name)
+    _clean(case)
+    object.__setattr__(getattr(case.observed.result, target), field, value)
+    _reject(case)
+
+
+def test_A11_daily_shape_and_extra_fields(monkeypatch: pytest.MonkeyPatch) -> None:
+    case = _sample(monkeypatch, "A06-prior-with-daily")
+    _clean(case)
+    daily = case.observed.result.coaching_state.daily_adherence
+    assert daily is not None and daily.complete_shape == 2.0
+    object.__setattr__(daily, "incomplete_probability", 1.1)
+    _reject(case)
+    object.__setattr__(daily, "incomplete_probability", 1 / 3)
+    object.__setattr__(daily, MARKER, 0)
+    _reject(case)
+
+
+def test_A11_daily_adherence_rejects_aliased_keys(monkeypatch: pytest.MonkeyPatch) -> None:
+    class Alias(str):
+        pass
+
+    case = _sample(monkeypatch, "A06-prior-with-daily")
+    _clean(case)
+    daily = case.observed.result.coaching_state.daily_adherence
+    assert daily is not None
+    original = vars(daily).pop("status")
+    vars(daily)[Alias("status")] = original
+    _reject(case)
+
+
+def test_A11_capture_covers_unprojected_data(monkeypatch: pytest.MonkeyPatch) -> None:
+    case = _sample(monkeypatch)
+    _clean(case)
+    result = case.observed.result
+    object.__setattr__(result.coaching_state.recent_behavior, "event_scan_limit", 99)
+    _reject(case)
+    digest = fingerprint_payload(result.model_dump(mode="json"))
+    control = replace(case.expected, result_fingerprint=digest)
+    other = case._replace(expected=control)
+    _clean(other)
+    with pytest.raises(ValueError, match="^step_conflict$"):
+        _run(_sample(monkeypatch), other, baseline=(case.reference,))
+
+
+def test_A11_missing_unexpected_and_malformed_evidence(monkeypatch: pytest.MonkeyPatch) -> None:
+    plain = _sample(monkeypatch)
+    case = _with_graph(plain)
+    _clean(case)
+    _reject(case._replace(observed=plain.observed))
+    _reject(plain._replace(observed=case.observed))
+    _reject(case._replace(expected=replace(case.expected, invocation={})), "expected_binding")
+    _reject(case._replace(observed=replace(case.observed, evidence={MARKER: True})))
+    projection = case.observed.projection
+    assert projection is not None
+    altered = replace(projection, projection_fingerprint=fingerprint_payload("other"))
+    _reject(case._replace(observed=replace(case.observed, projection=altered)))
+
+
+def test_A11_whole_attachment_wire_boundary(monkeypatch: pytest.MonkeyPatch) -> None:
+    original = _sample(monkeypatch)
+    seed = _with_graph(original, body=("x", "loaded"))
+    projection = seed.observed.projection
+    assert projection is not None
+    graph = select_claim_neighborhood(
+        projection, claim_ref="C2", context_ref=CONTEXT, time_scope="T1"
+    )
+    attachment = build_ocw_evidence_attachment(
+        graph, expected_invocation=seed.expected.invocation, observed=seed.observed.evidence
+    )
+    # Body hashes and all other encoded fields have a fixed width for loaded ASCII.
+    length = 1 + 65_536 - validate_ocw_wire_size(attachment, pretty=False)
+    exact = _with_graph(original, body=("x" * length, "loaded"))
+    complete = build_ocw_evidence_attachment(
+        graph, expected_invocation=exact.expected.invocation, observed=exact.observed.evidence
+    )
+    assert validate_ocw_wire_size(complete, pretty=False) == 65_536
+    _clean(exact)
+    _reject(_with_graph(original, body=("x" * (length + 1), "loaded")))
+
+
+def test_A12_reference_comparison(monkeypatch: pytest.MonkeyPatch) -> None:
+    samples = tuple(
+        _sample(monkeypatch, name, step=step, changes=changes)
+        for (step, name), changes in zip(
+            REFERENCE_STEPS, ((), PAUSE, ("goal_status", "no_intervention_reason")), strict=True
+        )
+    )
+    report = _clean(*samples)
+    a, b, c = (sample.reference for sample in samples)
+    assert _run(*samples, baseline=(c, b, a)).encoded == report.encoded
+    wrong = replace(b, values={**b.values, "no_intervention_reason": MARKER})
+    also_wrong = replace(c, changed_fields=())
+    encoded = _run(*samples, baseline=(also_wrong, wrong, a)).encoded
+    assert MARKER.encode() not in encoded
+    data = json.loads(encoded)
+    first = data["first_difference"]
+    assert (first["step"], first["field"]) == FIRST_DIFFERENCE
+    assert data["differences"] == [
+        {"step": 2, "field": "no_intervention_reason", "code": "different_value"},
+        {"step": 3, "field": "changed_fields", "code": "different_value"},
+    ]
+    assert len(data["steps"]) == 3
+    missing = _run(*samples[:2], baseline=(a, b, c))
+    extra = _run(*samples, baseline=(a, b))
+    for result, expected in ((missing, MISSING_LAST), (extra, EXTRA_LAST)):
+        first = json.loads(result.encoded)["first_difference"]
+        assert (first["step"], first["field"], first["code"]) == expected
+
+
+def test_A12_report_excludes_open_text(monkeypatch: pytest.MonkeyPatch) -> None:
+    case = _with_graph(_sample(monkeypatch), body=(MARKER, "loaded"))
+    state = case.observed.result.coaching_state
+    profile = state.profile.model_copy(update={"degrade_reasons": (MARKER,)})
+    updated = UserCoachingStateV1.model_validate({**state.model_dump(), "profile": profile})
+    result = case.observed.result.model_copy(update={"coaching_state": updated})
+    digest = fingerprint_payload(result.model_dump(mode="json"))
+    modified = case._replace(
+        expected=replace(case.expected, result_fingerprint=digest),
+        observed=replace(case.observed, result=result),
+    )
+    report = _clean(modified)
+    assert MARKER not in repr(report.transitions)
+    reference = replace(case.reference, values={**case.reference.values, MARKER: "unknown"})
+    _reject(modified._replace(reference=reference), "reference_invalid")
+    for invalid in ((), (case.reference, case.reference)):
+        with pytest.raises(ValueError, match="^reference_invalid$"):
+            _run(modified, baseline=invalid)
+
+
+@pytest.mark.parametrize(
+    ("field", "bad"),
+    (
+        ("plan_reasons", []),
+        ("degrade_reasons", (None,)),
+        ("evidence.body_fingerprints", ((MARKER,),)),
+        ("evidence.content_statuses", (object(),)),
+        ("goal_status", object()),
+        ("goal_source", {MARKER: {"nested": True}}),
+        ("goal_revision", True),
+        ("goal_active", 0),
+        ("planner_confidence", float("inf")),
+        ("source_status", STAMP),
+    ),
+)
+def test_A12_reference_shape_before_alignment(
+    field: str, bad: object, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    first = _sample(monkeypatch, "A02-cold")
+    _clean(first)
+    baseline = first.reference
+    values: dict[str, JsonValue] = {**baseline.values, field: cast(JsonValue, bad)}
+    invalid = replace(baseline, values=values)
+    _reject(first._replace(reference=invalid), "reference_invalid")
+    # The second step is absent from the observation. Its input must still be admitted.
+    with pytest.raises(ValueError) as error:
+        _run(first, baseline=(baseline, replace(invalid, step=2)))
+    assert error.value.args == ("reference_invalid",)
+    assert error.value.__context__ is None
+
+
+def test_A12_valid_scalar_mismatch_is_a_difference(monkeypatch: pytest.MonkeyPatch) -> None:
+    case = _sample(monkeypatch, "A02-cold")
+    values: dict[str, JsonValue] = {**case.reference.values, "observation_count": 1}
+    baseline = (replace(case.reference, values=values),)
+    data = json.loads(_run(case, baseline=baseline).encoded)
+    assert data["differences"] == [
+        {"step": 1, "field": "observation_count", "code": "different_value"}
+    ]
+
+
+def test_A11_malformed_inputs_expose_only_codes(monkeypatch: pytest.MonkeyPatch) -> None:
+    case = _sample(monkeypatch)
+    _clean(case)
+    row, binding = case.observed, case.expected.binding
+    for bad in (
+        replace(binding, step=True),
+        replace(binding, step=cast(int, MARKER)),
+        replace(binding, subject=True),
+        replace(binding, allowed_scenarios=cast(tuple[FitChefCoachingScenario, ...], (MARKER,))),
+    ):
+        _reject(case._replace(observed=replace(row, binding=bad)))
+    _reject(case._replace(observed=replace(row, previous_step=cast(int, MARKER))), "step_type")
+    _reject(case._replace(observed=cast(ocw.Observed, MARKER)))
+    invalid_result = cast(MarkovCoachingOrchestrationResultV1, {})
+    _reject(case._replace(observed=replace(row, result=invalid_result)))
+    _reject(case._replace(expected=cast(ocw.Expected, MARKER)), "expected_binding")
+    for bad_reference in (
+        replace(case.reference, step=True),
+        replace(case.reference, changed_fields=(MARKER,)),
+        replace(case.reference, values={}),
+        replace(case.reference, values={**case.reference.values, "source_status": float("nan")}),
+    ):
+        _reject(case._replace(reference=bad_reference), "reference_invalid")
+
+
+def test_A11_one_scope_and_one_control_per_observation(monkeypatch: pytest.MonkeyPatch) -> None:
+    one = _sample(monkeypatch)
+    two = _sample(monkeypatch, step=2)
+    _clean(one, two)
+    for binding in (
+        replace(two.expected.binding, subject=SUBJECT + 1),
+        replace(two.expected.binding, scope="other"),
+    ):
+        other = replace(two.expected, binding=binding)
+        with pytest.raises(ValueError, match="^expected_binding$"):
+            _run(one, two._replace(expected=other))
+    for expected in ((), (one.expected, two.expected)):
+        with pytest.raises(ValueError, match="^expected_binding$"):
+            ocw.replay_fitchef(
+                enabled=True,
+                expected=expected,
+                observed=(one.observed,),
+                reference=(one.reference,),
+            )
