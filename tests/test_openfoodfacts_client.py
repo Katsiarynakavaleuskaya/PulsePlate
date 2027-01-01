@@ -15,6 +15,7 @@ import pytest
 
 from core.food_apis.openfoodfacts_client import OFFClient, OFFFoodItem
 from core.food_apis.usda_client import USDAClient
+from core.test_guards import EXTERNAL_HTTP_BLOCKED_IN_TESTS_MESSAGE
 
 
 class TestOFFClient:
@@ -361,6 +362,23 @@ class TestOFFClient:
             # Test search
             results = asyncio.run(self.client.search_products("test"))
             assert len(results) == 0
+
+    def test_blocked_transport_logs_only_safe_diagnostics(
+        self, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        caplog.set_level(logging.DEBUG, logger="core.food_apis.openfoodfacts_client")
+        monkeypatch.setattr("core.food_apis.openfoodfacts_client.is_test_runtime", lambda: True)
+        marker = "private-request-marker"
+        blocked = AssertionError(f"{EXTERNAL_HTTP_BLOCKED_IN_TESTS_MESSAGE}: {marker}")
+        request = AsyncMock(side_effect=blocked)
+        monkeypatch.setattr(self.client.client, "get", request)
+        assert asyncio.run(self.client.search_products(marker)) == []
+        assert asyncio.run(self.client.get_product_details(marker)) is None
+        assert request.await_count == 2
+        assert "operation=search_products; category=AssertionError" in caplog.text
+        assert "operation=get_product_details; category=AssertionError" in caplog.text
+        assert marker not in caplog.text
+        asyncio.run(self.client.close())
 
     def test_strict_search_failure_is_private_and_request_local(
         self, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
