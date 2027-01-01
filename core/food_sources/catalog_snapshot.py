@@ -95,7 +95,8 @@ class Pin:
         if not foods or not recipes or any(s == source for s, _, _ in self.catalog.holds):
             raise Unavailable("incomplete_projection")
         # Legacy readers key on names. Limit projection to unambiguous reviewed slugs.
-        for row in (*foods, *recipes):
+        planner_rows: tuple[Food | Recipe, ...] = (*foods, *recipes)
+        for row in planner_rows:
             if row.name != row.key or any(";" in f or f.strip() != f or not f for f in row.flags):
                 raise Unavailable("lossy_identity")
         with tempfile.TemporaryDirectory() as directory:

@@ -69,7 +69,7 @@ def test_pick_base_recipe():
     ]
 
 
-def test_scale_recipe_to_kcal():
+def test_scale_recipe_to_kcal() -> None:
     """Test recipe scaling to calorie targets."""
     # Get the paths to the test data files
     food_csv_path = os.path.join(os.path.dirname(__file__), "..", "data", "food_db_new.csv")
@@ -94,8 +94,7 @@ def test_scale_recipe_to_kcal():
     assert hasattr(scaled_meal, "macros")
     assert hasattr(scaled_meal, "micros")
 
-    # Check that kcal is approximately correct (allowing for some variation)
-    assert abs(scaled_meal.kcal - 500) <= 50
+    assert scaled_meal.kcal == 500
 
 
 def test_scale_recipe_to_kcal_multilingual():

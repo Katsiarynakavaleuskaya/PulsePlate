@@ -227,7 +227,7 @@ class _FakeFoodDB:
         return _FakeFood()
 
 
-def test_recipe_db_new_get_by_id_and_search_and_scale(tmp_path: Path):
+def test_recipe_db_new_get_by_id_and_search_and_scale(tmp_path: Path) -> None:
     csv_path = _make_csv(
         tmp_path / "recipes.csv",
         [
@@ -255,6 +255,8 @@ def test_recipe_db_new_get_by_id_and_search_and_scale(tmp_path: Path):
         recipe, kcal_goal=500, lang="en"
     )  # pyright: ignore[reportArgumentType]
     assert isinstance(meal, Meal)
+    assert meal.grams == {"oats": 100.0}
+    assert meal.kcal == 0
 
 
 def test_recommendations_micronutrient_targets_pregnant_and_lactating():
@@ -586,7 +588,7 @@ def test_menu_engine_new_booster_food_missing():
     assert isinstance(plan, DayPlan)
 
 
-def test_menu_engine_new_booster_per_g_defaulted():
+def test_menu_engine_new_booster_per_g_invalid() -> None:
     from core.food_db_new import MICRO_KEYS
 
     class _PerGInvalidFood:
@@ -620,10 +622,11 @@ def test_menu_engine_new_booster_per_g_defaulted():
         fooddb=_PerGInvalidFoodDB(),
         recipedb=_EmptyRecipeDB(),
     )
-    assert isinstance(plan, DayPlan)
+    assert plan.meals == []
+    assert plan.tips == []
 
 
-def test_menu_engine_new_booster_per_g_negative():
+def test_menu_engine_new_booster_per_g_negative() -> None:
     from core.food_db_new import MICRO_KEYS
 
     class _PerGNegativeFood:
@@ -657,7 +660,8 @@ def test_menu_engine_new_booster_per_g_negative():
         fooddb=_PerGNegativeFoodDB(),
         recipedb=_EmptyRecipeDB(),
     )
-    assert isinstance(plan, DayPlan)
+    assert plan.meals == []
+    assert plan.tips == []
 
 
 def test_menu_engine_new_coerces_string_kcal() -> None:
