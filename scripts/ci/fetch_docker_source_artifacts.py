@@ -16216,7 +16216,15 @@ _ALERT_SELECTOR_GROUPS = (
 _ALERT_SELECTOR_SKELETONS = {
     "cd602b7287b121bd1517a56f391de67d6e8a314da6ecfdfa74c2343d1db8d762",  # pragma: allowlist secret - historical workflow SHA256
     "2a3990d75c098ba67e16a3d3ca1ea07caff6bacb70a7634fc7ea95f709523944",  # pragma: allowlist secret - expanded lint workflow SHA256
+    "3b2d20587fe2c5cebdd01c9d01a430ea16fcb67780aed99f466b1ccd15ee8504",  # pragma: allowlist secret - iOS 27.3 workflow SHA256
 }
+# Directed edge over complete CI files, including every selector, and the unchanged CD
+# caller. Only the single verified incumbent pin in each file is normalized.
+_ALERT_IOS_273_CALLERS = (
+    "0361678d2b804752b045d8e1506c84d66cbef4a4eb6b5936cda91734b3a34a1e",  # pragma: allowlist secret - CI 27.2 SHA256
+    "9976746ce27469cf1b559ace94e6df9aeefd2fe19d2316a9e4130b7bd4c4fd0b",  # pragma: allowlist secret - CI 27.3 SHA256
+    "beb577fa0be9f956e699a9f169d817fb5a825ca34ce78a000d98293a9ae99446",  # pragma: allowlist secret - CD SHA256
+)
 
 
 def _alertmanager_regular_entries(
@@ -16304,11 +16312,23 @@ def _alertmanager_selector_change(
         return raw.replace(pin, b"  ALERTMANAGER_CONTROLLER_SOURCE: '<controller>'", 1)
 
     # Both callers are regular. The complete protected comparison proves CD is identical.
-    caller(base, cd)
-    old_skeleton, before = _alertmanager_ci_selectors(caller(base, ci))
-    new_skeleton, after = _alertmanager_ci_selectors(caller(head, ci))
-    require(old_skeleton == new_skeleton, "AM_selector_workflow_transition")
-    require(before != after, "AM_selector_empty_change")
+    unchanged_cd = caller(base, cd)
+    previous_ci, next_ci = caller(base, ci), caller(head, ci)
+    old_skeleton, before = _alertmanager_ci_selectors(previous_ci)
+    new_skeleton, after = _alertmanager_ci_selectors(next_ci)
+    if old_skeleton == new_skeleton:
+        require(before != after, "AM_selector_empty_change")
+    else:
+        require(
+            before == after
+            and (
+                sha256(previous_ci).hexdigest(),
+                sha256(next_ci).hexdigest(),
+                sha256(unchanged_cd).hexdigest(),
+            )
+            == _ALERT_IOS_273_CALLERS,
+            "AM_selector_workflow_transition",
+        )
     removed: set[str] = set()
     for name in _ALERT_SELECTOR_GROUPS:
         removed.update(set(before[name]) - set(after[name]))

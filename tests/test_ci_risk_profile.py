@@ -403,6 +403,26 @@ def test_payment_reconciliation_contract_test_hits_billing_group() -> None:
     assert profile.contract_risk_groups == ("billing_entitlement",)
 
 
+def test_account_auth_test_alone_selects_openapi_contract() -> None:
+    profile = risk_profile.build_risk_profile(["tests/test_account_auth.py"])
+
+    assert profile.openapi_contract is True
+    assert profile.run_backend_blocking is True
+    assert profile.run_security is True
+    assert profile.run_openapi_sync is True
+    assert profile.contract_risk_groups == ("openapi_contract",)
+
+
+@pytest.mark.parametrize(
+    "path", ["tests/test_account_auth_extra.py", "tests/nested/test_account_auth.py"]
+)
+def test_account_auth_lookalikes_do_not_select_openapi_contract(path: str) -> None:
+    profile = risk_profile.build_risk_profile([path])
+
+    assert profile.openapi_contract is False
+    assert "openapi_contract" not in profile.contract_risk_groups
+
+
 def test_openapi_only_change_still_runs_blocking_and_sync() -> None:
     profile = risk_profile.build_risk_profile(
         ["scripts/generate_openapi.py"],
@@ -802,6 +822,10 @@ def test_cli_fails_cleanly_when_flag_value_is_missing(
     (
         ("scripts/ops/ops_context_report.py", False),
         ("scripts/ops/staging_runtime_diagnostics.py", False),
+        ("scripts/ops/run_manual_staging.sh", False),
+        ("scripts/ops/staging_monitor.py", False),
+        ("deploy/systemd/pulseplate-ops03@.service.example", False),
+        ("deploy/systemd/pulseplate-ops03@.timer.example", False),
         ("scripts/ops/resource_cost_report.py", False),
         ("scripts/ops/resource_evidence_report.py", False),
         ("docs/deploy/OPS_CONTEXT_SOURCES.json", True),
@@ -838,6 +862,10 @@ def test_ops_context_inputs_independently_route_backend_coverage(
         "scripts/ops/unrelated_report.py",
         "scripts/ops/ops_context_report.py.bak",
         "scripts/ops/staging_runtime_diagnostics.py.bak",
+        "scripts/ops/run_manual_staging.sh.bak",
+        "scripts/ops/staging_monitor.py.bak",
+        "deploy/systemd/pulseplate-ops03@.service.example.bak",
+        "deploy/systemd/pulseplate-ops03@.timer.example.bak",
         "scripts/ops/resource_cost_report.py.bak",
         "scripts/ops/resource_evidence_report.py.bak",
         "docs/deploy/OPS_CONTEXT_SOURCES.example.json",

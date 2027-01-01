@@ -179,6 +179,14 @@ phase budget, and its failure still blocks a successful cleanup result.
   before relocating native checks, and bound lint/pre-commit/native phases through
   their named timeout sources; selected execution or expiry is not native PASS.
 
+## Apple locale coverage
+
+Keep the offline target inventory separate from default v1 reviewer hashes.
+See the [runbook](../docs/runbooks/IOS_APPSTORE_ASSETS_ROLLOUT.md#offline-apple-locale-inventory).
+For mapping changes, verify both platforms against an independently authored
+fixture and retain the historical hash contract tests. Keep draft translations
+outside upload directories.
+
 ## Native RubyZip/Fastlane guard
 
 - `ruby scripts/ci/check_rubyzip_fastlane.rb` is the read-only source, lock and
@@ -287,8 +295,12 @@ groups nonempty with at most 128 distinct regular `tests/**/test_*.py`
 paths per group. Remove a path from a group only when the file disappears
 from the head tree. Preserve indentation, continuations, shell commands,
 the incumbent controller pin and every other protected input and mode.
-Keep the same reviewed workflow skeleton on both sides. A transition
-between historical and current CI requires a designated repair. Required
+Keep the same reviewed workflow skeleton on both sides for selector edits.
+The sole separate iOS transition requires the full reviewed 27.2 and 27.3
+CI files in that order and the exact reviewed CD file after normalization
+of one verified controller reference. All selector lists must stay identical
+across this transition. Never combine the transition with selector edits.
+Any other change of skeleton requires a designated repair. Required
 lint must select every protected input independently, even if advisory
 CD covers it. Verify the real lint selector and both reader paths with
 `tests/test_deploy_contract_scripts.py` and
@@ -304,6 +316,18 @@ helper digests in `scripts/ops/verify_staging_dispatch.py`. Verify the
 installed release checksums separately with
 `tests/test_manual_staging_dispatch.py`. The original installed files
 remain bound to the release source. W changes only the two caller pins.
+
+For the iOS transition controller on `codex/ac02-alertmanager-ios-ci-transition`,
+independently verify the protected base and the nine controller paths.
+Verify both sides of the five pinned blobs, including both deploy wrappers
+and the staging verifier. Preserve the installed release checksums.
+Keep CI and CD byte-identical to the base in K. After independent designation,
+W changes only their two controller references. Verify both the ordinary
+and historical reader, direct child, full squash tree and 9/11 path sets.
+The generated baseline may change only its timestamp and finding positions.
+Compare both native projections before accepting the update.
+The Apple PR follows this repair and carries the actual iOS workflow change.
+Neither a source match nor a local test authorizes a protected dispatch.
 
 For DEP-SOURCE-01 on `codex/dep-source-01-december-native-review`, bind the
 authenticated PR to base B `e48e8dfd9a0a0505c9f0c2654e5157c0e1694008`.
@@ -513,6 +537,16 @@ and caller selection. The original Alertmanager subject and Q/S/C
 artifacts identify the preceding selection through `5fd5c2cf`.
 
 ### Monitoring image and checkpoint verification
+
+For the protected staging controller, run the installed Prometheus reader
+with the absolute manifest under the verified deploy root. Bind all six
+service names to their exact five references. Before recording an attempt,
+check the PostgreSQL tag's single supported platform descriptor and hash
+the raw selected child bytes against its size and digest. Verify the
+config descriptor separately. Keep registry authentication in the apply
+phase only and repeat the timer-window check after the network reads.
+Exercise this path with isolated fixtures in
+`tests/test_staging_manual_workflow.py`. A consumed receipt stays consumed.
 
 Before a long check on a fresh VPS receiver, follow the
 [remote preparation procedure](../docs/dev/REMOTE_DEVELOPMENT.md#agentoperator-quick-path).

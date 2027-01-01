@@ -1,10 +1,12 @@
 """
 Internationalization (i18n) module for the BMI App.
 
-Provides translation dictionaries and functions for RU/EN/ES localization.
+Keep regional message catalogs separate from the RU/EN/ES wire contract.
 """
 
 from typing import Any, Literal, Optional
+
+from core.locales import ar_sa, ca, el, it, nl_nl, pl, pt_br, pt_pt, zh_hant
 
 # Translation dictionaries
 TRANSLATIONS = {
@@ -478,6 +480,10 @@ LANG_ALIASES: dict[str, Lang] = {
 }
 
 
+def _render(template: str, values: dict[str, object]) -> str:
+    return template.format(**values) if values else template
+
+
 def t(lang: Language, key: str, **kwargs: Any) -> str:  # noqa: ANN401
     """
     Translate a key to the specified language.
@@ -500,10 +506,7 @@ def t(lang: Language, key: str, **kwargs: Any) -> str:  # noqa: ANN401
     if key not in translations:
         raise KeyError(f"Translation key '{key}' not found for language '{lang}'")
 
-    template = translations[key]
-    if kwargs:
-        return template.format(**kwargs)
-    return template
+    return _render(translations[key], kwargs)
 
 
 def validate_translation_key(key: str) -> bool:
@@ -516,7 +519,7 @@ def validate_translation_key(key: str) -> bool:
     Returns:
         True if key exists in all languages, False otherwise
     """
-    return all(key in translations for translations in TRANSLATIONS.values())
+    return all(key in translations for translations in _CATALOGS.values())
 
 
 def normalize_lang(lang: Optional[str]) -> Lang:
@@ -583,22 +586,74 @@ def normalize_lang(lang: Optional[str]) -> Lang:
     return "en"
 
 
-# ---------------------------------------------------------------------------
-# Thin facades – satisfy test imports for i18n_advanced feature key
-# ---------------------------------------------------------------------------
+# Internal display catalogs only. The API continues to validate Language and
+# use normalize_lang() and t() until each operation supports regional output.
+_CATALOGS: dict[str, dict[str, str]] = {
+    "en-US": TRANSLATIONS["en"],
+    "en-GB": {
+        **TRANSLATIONS["en"],
+        "advice_underweight": "Ask your GP whether gaining weight would help and discuss a suitable eating plan.",
+        "advice_overweight": "If you want to lose weight, a balanced diet and regular activity can help.",
+        "advice_obese": "You can discuss with your GP whether losing weight would help and agree on a plan together.",
+        "bmi_visualization_success": "BMI visualisation generated successfully",
+        "action_lose_tip": "Reduce by about 300–500 kcal a day. Focus on protein and veg.",
+        "activity_maintain_tip": "2–3 strength training sessions a week.",
+        "activity_gain_tip": "2–3 strength training sessions a week with progressive overload.",
+    },
+    "ar-SA": ar_sa.MESSAGES,
+    "el": el.MESSAGES,
+    "it": it.MESSAGES,
+    "ca": ca.MESSAGES,
+    "zh-Hant": zh_hant.MESSAGES,
+    "nl-NL": nl_nl.MESSAGES,
+    "pl": pl.MESSAGES,
+    "pt-BR": pt_br.MESSAGES,
+    "pt-PT": pt_pt.MESSAGES,
+    "ru": TRANSLATIONS["ru"],
+    "es": TRANSLATIONS["es"],
+}
+
+# Exact aliases only. Neither an ambiguous "pt" nor a different script such as
+# zh-Hans can select an arbitrary regional translation by prefix.
+_CATALOG_ALIASES = {
+    **{code.lower(): code for code in _CATALOGS},
+    **LANG_ALIASES,
+    "ar": "ar-SA",
+    "ar-ae": "ar-SA",
+    "el-gr": "el",
+    "it-it": "it",
+    "ca-es": "ca",
+    "zh-hant-tw": "zh-Hant",
+    "zh-hant-hk": "zh-Hant",
+    "zh-hant-mo": "zh-Hant",
+    "nl": "nl-NL",
+    "pl-pl": "pl",
+    "ru-ru": "ru",
+    "es-es": "es",
+}
+
+
+def _catalog_locale(lang: str | None) -> str | None:
+    """Return the exact internal tag, retaining the existing English shorthand."""
+    return _CATALOG_ALIASES.get((lang or "").strip().lower().replace("_", "-"))
+
+
+def _catalog(code: str) -> dict[str, str]:
+    return _CATALOGS["en-US" if code == "en" else code]
 
 
 class TranslationManager:
-    """Thin facade: wraps TRANSLATIONS dict."""
+    """Look up regional copy strictly, without falling back for missing messages."""
 
-    def __init__(self) -> None:
-        self._translations = TRANSLATIONS
-
-    def get(self, lang: Language, key: str, **kwargs: object) -> str:
-        return t(lang, key, **kwargs)
+    def get(self, lang: str, key: str, **kwargs: object) -> str:
+        code = _catalog_locale(lang)
+        if code is None:
+            raise KeyError(f"Unsupported language: {lang}")
+        return _render(_catalog(code)[key], kwargs)
 
     def load(self, lang: str) -> dict[str, str]:
-        return dict(TRANSLATIONS.get(lang, {}))
+        code = _catalog_locale(lang)
+        return {} if code is None else _catalog(code).copy()
 
 
 def format_number_locale(number: float, lang: str = "en") -> str:
@@ -606,16 +661,15 @@ def format_number_locale(number: float, lang: str = "en") -> str:
     return str(number)
 
 
-def get_locale_info(lang: str) -> dict[str, str]:
-    """Return locale metadata."""
-    normalized = normalize_lang(lang)
-    return {"code": normalized, "name": normalized}
+def get_locale_info(lang: str | None) -> dict[str, str]:
+    """Resolve a display preference, defaulting to English for unknown inputs."""
+    code = _catalog_locale(lang) or normalize_lang(lang)
+    return {"code": code, "name": code}
 
 
-def load_translations(lang: str) -> dict[str, str]:
-    """Load translation dict for language."""
-    normalized = normalize_lang(lang)
-    return dict(TRANSLATIONS.get(normalized, {}))
+def load_translations(lang: str | None) -> dict[str, str]:
+    """Return a copy of the preferred catalog with an explicit English default."""
+    return _catalog(_catalog_locale(lang) or normalize_lang(lang)).copy()
 
 
 def detect_language(text: str) -> str:

@@ -889,6 +889,138 @@ current sharing grants writer access to anyone with the link. A staging
 observation does not establish alert delivery, production readiness, release
 authority or completion of broader OPS-03/OPS-04 work.
 
+## Staging observation (OPS-03)
+
+Apply the [installation and rollback procedure](STAGING.md#staging-observer-installation)
+only after host admission. The examples ship disabled. Check the actual
+release before relying on OPS-03A. A December observation matched the
+app and Caddy subjects from [CD 52065381003](https://github.com/Katsiarynakavaleuskaya/PulsePlate/actions/runs/52065381003)
+rather than the earlier pair expected by OPS-03A. Preserve the diagnostic
+`CONTAINER_IDENTITY_UNTRUSTED` result. It does not establish database
+health, failure or deployment provenance. A separate release review
+owns any pin update.
+
+### Signals and operator response
+
+Collect UTC evidence every minute. Use a single systemd instance per
+profile with its own lock and atomic state, separate from checkpoint
+and deploy locks. Inspect an incomplete cycle immediately. A gap above
+90 seconds restarts consecutive-observation counters. Two fresh healthy
+observations are needed to resolve an incident.
+
+| Signal | Trigger | Response |
+| --- | --- | --- |
+| DigitalOcean CPU, RAM, root usage | Above 80%, 80%, 75% respectively for five minutes | Verify existing rule coverage, recipient and host binding before any approved change. Compare actual readback and avoid duplicate rules. |
+| PostgreSQL mount | Wrong device, UUID, filesystem, mount or write mode | Stop treating usage readings as valid. Check the storage receipt on the host. |
+| Blocks or inodes | Above 75% for five minutes or 90% for two minutes | Identify growth on the admitted data volume. Preserve backups and TSDB history. |
+| API | Two failed origin checks | Compare liveness and readiness with the DB probe and OPS-03A. Missing DB evidence remains unknown. |
+| Service | Two consecutive failed checks or three observed restarts within ten minutes | Inspect generation and health. Worker and Caddy have no Docker health check. Check scheduled work separately. |
+| Scrape | Existing two-minute OBS-2A missing/down rules | Follow the existing scrape route. Avoid a duplicate alert. |
+| Scheduled backup | Failed or disabled unit, unusable path, missing verified dump after the one-hour grace or age above 26 hours | Check timer, invocation, publication and the next isolated restore. |
+| External HTTPS | Three consecutive path failures | Distinguish DNS, TLS and Access from origin failure. Check the independent notification path. |
+| Guest measurements | No recent CPU sample within five minutes | Verify target and telemetry separately from provider errors. Concurrent HTTPS loss suggests a host outage but does not establish its cause. |
+| Local observation | Missing, future or stale completion heartbeat beyond five minutes | Check the local timer and independent transfer. A fresh guest CPU sample cannot prove a completed local cycle. |
+
+The backup checker binds the active timer's last trigger to the service
+start, finish, result and invocation ID. It selects that invocation's
+single publication line and verifies its private regular dump on the
+admitted device. Preserve the 02:15 UTC backup and 04:15 UTC checkpoint
+windows. The completion deadline is 03:15 UTC, even for a late start.
+A job still running at that instant is overdue. A new pre-deploy dump
+cannot replace scheduled evidence.
+A successful timer check does not establish recoverability. Restore a
+copy only in an approved isolated environment and record what was compared.
+
+### Delivery and recovery evidence
+
+The local profile uses fixed alert names in the private Alertmanager,
+with stable labels, a four-minute end time and a refresh on each active
+cycle. Keep the existing 30-second group wait, five-minute group interval,
+24-hour repeat and disabled resolved email. Expiry alone cannot prove
+recovery. The independent sender must function without the staging host,
+its Alertmanager or a successful DigitalOcean API call.
+
+Before enabling local delivery, verify that the pinned Alertmanager
+0.34.2 returns the expected route, version and RFC 3339 process start
+time in the private `/api/v2/status` field `uptime`. Verify that the
+privileged sender can atomically replace its private, root-owned
+`/var/lib/pulseplate-ops03-local-accepted.json`. Keep this file across
+reboots and upgrades. The observer account must not be allowed to write
+it. Do not copy the old two-field records from `/run` or infer success
+from them. Never log the status body or connection details.
+
+The sender retains one record per signal with the incident start, a
+fingerprint of container ID and process start time, the first accepted
+submission in the current window, the latest successful refresh, the
+minimum wait and the accepted close time. It checks the generation again
+after each send. A restart during submission gives no new credit. A
+generation change or a gap of 225 seconds since the last refresh requires
+another firing submission before closure. This leaves 15 seconds of margin
+within the four-minute lifetime for the sender budget and timer rounding.
+Partial failures preserve successful submissions for other signals.
+
+The first clean incident can close after 45 seconds and two healthy
+observations. With the same labels, allow 315 seconds after an accepted
+close for the old group's resolved tick before sending a new opening.
+Retain the new incident even if it recovers during this interval. Refresh
+a reopened or interrupted firing every eligible minute through another
+315 seconds before closing it. Each interval covers the five-minute group
+interval plus the sender margin. A rapid recurrence can therefore take
+several minutes to reach Alertmanager and longer to reach the inbox.
+The delayed alert carries the original start time and a recovery annotation.
+An incident seen only during dry runs does not trigger a delayed notice.
+Lost acknowledgements can cause duplicate submissions. Reconcile timestamps
+with the received messages. Acceptance does not prove inbox delivery.
+
+The external observer measures heartbeat age when it reads the relay
+after probing the network. A provider decoding failure leaves guest
+telemetry unknown. It does not stop independent notification.
+The sender saves one bounded unsent summary per signal before attempting
+SMTP. It retains the first opening, latest recurrence and observed recovery
+across restarts. Retries continue while enabled, including incidents that
+recovered before delivery. The next incident starts without the previous
+cooldown, even when a different notice failed in the same cycle.
+An observation-only incident that already recovered is never backfilled.
+A disconnect after SMTP acceptance and before recording success can
+produce a duplicate. Reconcile the recorded opening times with the inbox
+before treating that duplicate as a distinct outage.
+
+Use a separate authorized synthetic target for outage exercises. Keep
+the live host and its thresholds intact. For each approved channel, the
+coordinator verifies receipt through the authorized mailbox automatically
+within the bounded test window. Match the exact intended recipient, test
+identity and timestamps. Check the decoded text and HTML alternatives
+independently, follow only the canonical daily-checkpoint runbook link
+and verify the final destination. Store only outcome codes, elapsed time
+and redacted evidence references. Do not collect unrelated messages.
+SMTP acceptance or a missing inbox observation leaves
+`DELIVERY_UNPROVEN`. Exercise the loss of local delivery, API and
+telemetry separately and verify no duplicate notification storm.
+
+Check each service with
+`journalctl -u pulseplate-ops03@local.service --since '1 hour ago'`
+or its external counterpart. Check `journalctl --disk-usage` and measure
+the oldest available observation against the 14-day target within the
+current quota. Do not alter global journal settings. Preserve the first
+failure, deployment identity, cycle duration, channel, recovery evidence
+and any missing observation. Keep `OBSERVING` until the normal backup
+and checkpoint complete. Keep `HOLD` when independent monitoring or
+receipt remains unproven.
+
+### Separate managed database inventory
+
+Outside staging CI, match the deployed app, worker, pooler and scheduled
+tasks to the intended cluster over a full cycle. Use authorized metadata
+and existing application connections for read-only role, database and TLS
+checks. Exclude the diagnostic session from usage. Record IN_USE with
+confirmed consumers, RESERVED with a dated activation and owner, or
+UNUSED_CANDIDATE only after ruling out all consumers and accounting for
+data. Otherwise record UNKNOWN and hold DB-01 writes. Preserve staging
+isolation and never infer cluster inactivity from a single database's
+zero write count. Share only the authorized inventory, recovery evidence,
+resource headroom and change window with DB-01. Keep billing and private
+details outside public artifacts.
+
 ## DB engine lifecycle (OPS-02)
 
 `core.db` identifies a configured connection by its complete parsed SQLAlchemy URL,

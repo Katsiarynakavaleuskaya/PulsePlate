@@ -33,6 +33,14 @@ If it is not recorded here — it does not exist.
   - Evidence: [source and publisher procedures](../../scripts/AGENTS.md#publisher-repair-designation), [Frontend CI](../../.github/workflows/frontend-ci.yml), [native admission tests](../../tests/test_caddy_deploy_provenance.py).
   - DoD: Verify the authenticated material, current main and owner dispatch, reject stale or ambiguous evidence before import, preserve separate protected repairs and confirm the same candidate on the PR and its matching squash. Keep CAB-07D implementation and release approval separate.
 
+<a id="ledger-apple-locale-coverage"></a>
+- [ ] Complete Apple localization across the client, API, assistant and store materials (L02–L10).
+  - Owner: agent-coordinator with backend-engineer, frontend-engineer and app-store-release-agent.
+  - Priority: P1. Target PR: L02–L10 work packages, split by delivery scope. Status: open.
+  - Reason for deferral: L01 inventories local assets. Runtime changes, translations, store packaging and platform builds need separate owners and evidence. Prepare translations in parallel. Merge in order SEC-AUTH-01 [#2518](https://github.com/Katsiarynakavaleuskaya/PulsePlate/pull/2518) → AC-02A [#2519](https://github.com/Katsiarynakavaleuskaya/PulsePlate/pull/2519) → AC-02B → L01 and its successors.
+  - Links: [Offline inventory](../runbooks/IOS_APPSTORE_ASSETS_ROLLOUT.md#offline-apple-locale-inventory), [target locales](../../scripts/release/apple_locale_targets.json), [iOS roadmap](IOS_ROADMAP.md).
+  - DoD: L02–L04 preserve existing Spanish and API compatibility, cover all 12 locales in server messages, recommendations and assistant replies including safe fallbacks, and verify consent, access and quotas. L05–L07 align client preferences and requests, retain measurements and goals across language changes, and verify 24 iPhone/iPad scenarios with accessible localized copy. L08–L09 review 12 storefront localizations, 24 platform packages and 174 territory mappings, exclude unintended locales from export and verify the reviewer inventory. L10 establishes the Mac build in a separate PR and verifies the remaining 12 device scenarios independently of iOS acceptance. Require merged evidence for each package and separate owner authority for release.
+
 <a id="ledger-p1-virtualenv-activation-202611"></a>
 - [ ] Remediate the virtualenv Bash activation advisory in tooling profiles (DEP-SEC-VIRTUALENV-1)
   - Owner: security-auditor / agent-coordinator.
@@ -227,7 +235,8 @@ If it is not recorded here — it does not exist.
   - Owner: dev-operator / agent-coordinator
   - Priority: P1
   - Target PR: [#2523](https://github.com/Katsiarynakavaleuskaya/PulsePlate/pull/2523) (`codex/ops03a-staging-dispatch`)
-  - Status: OPEN. The owner approved emergency scope above 30 files in this PR for the staging dependency blocker. The [Pillow backport record](../security/CVE-2026-137940-pillow-backport.md) limits the v2 transition to `pillow==13.0.0+pulseplate.1` for CVE-2026-137940 (GHSA-rr9w-vmjp-9cg9). No waiver or deployment authorization follows.
+  - Status: The 24 December #2523 staging attempt was consumed with two manual corrections. Retain the earlier backup, deployment and diagnostic results independently. A later release identity does not inherit the old OPS-03A diagnostic result. See [OPS-03](#ledger-p1-ops03-alert-delivery).
+  - Earlier scope: The owner approved emergency scope above 30 files in this PR for the staging dependency blocker. The [Pillow backport record](../security/CVE-2026-137940-pillow-backport.md) limits the v2 transition to `pillow==13.0.0+pulseplate.1` for CVE-2026-137940 (GHSA-rr9w-vmjp-9cg9). No waiver or deployment authorization follows.
   - Dependency evidence, 2026-12-22: At 10:25 UTC all four isolated DevPi readbacks matched the qualified sizes and hashes. The shared index retained the original public wheel and excluded the private coordinate. Each Linux ABI passed 53 offline tests, including separate Apple Container verification for arm64. At 10:31:04 UTC one of 122 advisory records was an active match.
   - RDEV lock and audit results: Runtime checkpoint `7b6d4e3d22edbb0effa08a5edb35d42769487aa1` preceded the six dependent profiles. Two independent runs reproduced all seven locks byte for byte with only the Pillow replacement. The [ten-lock audit](../security/CVE-2026-137940-pillow-backport.md#ten-lock-audit) retained seven upstream exits of 1 with separate backport proof and three direct exits of 0.
   - RDEV runtime results: The isolated one-pin readback passed after the sibling import failure. The [offline runtime smoke](../security/CVE-2026-137940-pillow-backport.md#runtime-verification) confirmed the native digest, clean dependency check and chart-to-PDF path. The role guard passed. Focused results were 2,898 passed and 5 skipped.
@@ -280,8 +289,8 @@ If it is not recorded here — it does not exist.
 - [ ] P1: OPS-03 host/DB/service observability with human alert delivery
   - Owner: dev-operator / agent-coordinator
   - Priority: P1
-  - Target PR: TBD dedicated OPS-03 continuation
-  - Status: Open; OPS-03A one-shot observation does not close this item.
+  - Target PR: OPS-03 (`codex/ops-03-staging-observability`)
+  - Status: In progress. Exercise the two controller regressions on isolated fixtures and the independent observer using the [installation procedure](../deploy/STAGING.md#staging-observer-installation). Host activation, verified delivery and the first ordinary backup/checkpoint cycle require separate evidence. OPS-03A remains a one-shot diagnostic.
   - Reason for deferral: Alerting, exporter/rule changes and a tested human delivery path are outside the OPS-03A read-only diagnostic scope.
   - Links: `docs/deploy/OPERATIONAL_SIGNALS.md`, [OPS-03A](#ledger-p1-ops03a-staging-runtime-diagnostics).
   - DoD: Admit a bounded monitored signal set and prove alert delivery to a human with current-head gates, owner-approved costs and rollback, without treating one diagnostic snapshot as ongoing coverage.
@@ -559,6 +568,7 @@ If it is not recorded here — it does not exist.
   - Carryover (EN): This substantive corrective carrier records observed #2472 repository/main/activation/A/B progress without a standalone docs-only or ledger-only PR. Preserve the original publication-failure exit 2 and 09:24 mail, the corrected missing-test-baseline failure exit 1 and 09:41 mail, genuine baseline equality and every original R01–R44 criterion; old-template receipts do not establish corrected content.
   - Email-runbook correction (EN): Explicit HTML and plaintext share one constant existing runbook destination. Both existing deploy readers require the full literal canonical UTF-8 LF bytes; the owning native SMTP fixture inspects actual decoded alternatives and ordered singleton href, with separate native inert-label rendering. Current-material local/native/CI/review gates, exact human merge, concrete host application and actual corrected-mail/opened-link proof remain required. No credential, private-topology, image, CVE exception or timing change is admitted.
   - Activation prerequisite (EN): PR #2477 wires `scripts/verify_premium_alias_telemetry.py` and `scripts/ops/notify_premium_alias_checkpoint_failure.py` to the existing canonical manifest reader and passes its selected `PROMETHEUS_RUNTIME_REF` in each Compose child environment. Before synchronizing a changed governed Compose model into a contour with running checkpoint units, or enabling/re-enabling either unit, prove both fresh installed-unit invocations against the selected full Compose model in the existing substantive OBS2A operational follow-up. Repository caller tests, process-local exports and default-off examples do not establish installed-host execution, corrected mail, schedule, production T0 or 30-day outcomes. This accounting grants no host synchronization or activation authority.
+  - OPS-03 handoff: [Independent observation and delivery](#ledger-p1-ops03-alert-delivery) owns the remaining host and backup checks. Preserve the separate channel evidence and rollback procedure in [Operational Signals](../deploy/OPERATIONAL_SIGNALS.md#staging-observation-ops-03).
   - Reason for remaining deferral (EN): The earlier alias-only slice left host exporters, notification routing and whole-Droplet visibility open. Routing and received A/B are now separately observed; remaining host exporters and independent whole-Droplet visibility require their own bounded lane. This item does not imply missing Kubernetes components caused attestation failures.
   - Links: `deploy/prometheus/prometheus.yml`; `deploy/docker-compose.staging.yaml`; `docs/deploy/OPERATIONAL_SIGNALS.md`; `docs/deploy/STAGING.md`; [PR #2393](https://github.com/Katsiarynakavaleuskaya/PulsePlate/pull/2393)
   - DoD: Select a bounded Compose-compatible design for host CPU/RAM/disk visibility, service/database availability, backup age/failure and scrape failures; define actionable thresholds and operator-approved notification destinations; prove alert delivery with synthetic failures; include an independently hosted availability observation for whole-Droplet loss and a documented log inspection/retention path. Preserve internal-only metrics endpoints, secret-file handling and the production/staging evidence boundary. Kubernetes, Grafana, exporters, new services or paid monitoring require the subsequent reviewed scope and are not authorized by this entry.
@@ -2245,8 +2255,8 @@ If it is not recorded here — it does not exist.
 - [ ] P1: First-class authenticated principal mapping for API-key-derived subjects
   - Owner: @katsiaryna_kavaleuskaya (Backend / Security)
   - Priority: P1
-  - Target PR: Follow-up after PR-3 auth/tier/BOLA contract pack
-  - Status: Open
+  - Target PR: SEC-AUTH-01 (`codex/sec-auth-apple-account-session`) for server operations, then the existing Apple, journal and billing work packages
+  - Status: Open. SEC-AUTH-01 covers verified Apple login, independent sessions, self-read, logout and legacy isolation. [Principal contract](../security/AUTHENTICATED_PRINCIPAL_MAPPING.md) governs rollback. Native integration, passkeys, verified history migration, purchase ownership, deletion, recovery and runtime alert validation remain release work.
   - Area: security / auth / subject isolation
   - Reason (EN): Current backend contract derives subject principals from authenticated API keys for adherence, nutrition, feedback, RAG, and paid-tier route isolation. PR-3 records and tests that contract, but the long-term auth model still needs first-class user-authentication mapping and operational alerting for suspicious cross-subject attempts without moving product truth into clients.
   - Links: `docs/security/SEC-001-bayes-adherence-horizontal-privilege-escalation.md`, `docs/security/API_AUTH_TIER_BOLA_CONTRACT_PACK.md`, `tests/security/_api_authz_contracts.py`, `docs/contracts/RAG_CONTRACT.md`
