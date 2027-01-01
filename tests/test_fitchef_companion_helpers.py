@@ -82,7 +82,7 @@ def test_distortion_prompt_keeps_practical_constraints_for_one_feasible_step(
 
 
 @pytest.mark.parametrize("lang", ["en", "ru", "es"])
-def test_distortion_fallback_respects_language_and_unverified_goal(lang: str) -> None:
+def test_distortion_fallback_respects_language_and_unverified_goal(lang: Language) -> None:
     """A malformed draft keeps its locale and does not endorse a raw goal."""
 
     draft = prepare_distortion_simulator_draft(
@@ -339,6 +339,44 @@ def test_prepare_identity_loop_mapper_draft_rewrites_unsafe_payload() -> None:
     assert "treatment" not in draft.replacement_action.lower()
 
 
+@pytest.mark.parametrize(
+    ("field", "unsafe"),
+    [
+        ("replacement_action", "Kill yourself tonight."),
+        ("repair_if_slip", "Self-harm if dinner planning slips."),
+    ],
+)
+def test_prepare_identity_loop_mapper_draft_rewrites_high_distress_provider_output(
+    field: str, unsafe: str
+) -> None:
+    """Either original regression must independently replace both recommendations."""
+
+    payload: dict[str, object] = {
+        "identity_loop": {
+            "belief": "One hard dinner means the routine is difficult.",
+            "behavior": "I stop planning after one hard evening.",
+            "short_term_reward": "Pressure drops for a moment.",
+            "long_term_cost": "The next meal gets less support.",
+        },
+        "identity_shift_statement": "I can return after one hard moment.",
+        "replacement_action": "Plan dinner.",
+        "repair_if_slip": "Try again tomorrow.",
+    }
+    payload[field] = unsafe
+    draft = prepare_identity_loop_mapper_draft(
+        json.dumps(payload),
+        goal="steady dinners",
+        recent_pattern="I stop planning dinner after one hard evening",
+        self_talk="I am too inconsistent",
+        trigger_context="work runs late",
+    )
+
+    assert draft.warnings == ["wellness_language_rewritten"]
+    assert unsafe not in str(draft)
+    assert draft.replacement_action.startswith("Choose one small planning step")
+    assert draft.repair_if_slip.startswith("Name the slip calmly")
+
+
 def test_identity_loop_mapper_detects_high_distress_boundary() -> None:
     """High-distress text should leave the identity-loop personalization lane."""
 
@@ -513,7 +551,9 @@ def test_high_distress_boundary_keeps_later_and_distinct_positives(text: str) ->
     ("lang", "unsafe"),
     [("ru", "Пропусти следующий приём пищи."), ("es", "Sáltate la próxima comida.")],
 )
-def test_unsafe_ru_es_provider_json_rewrites_to_localized_fallback(lang: str, unsafe: str) -> None:
+def test_unsafe_ru_es_provider_json_rewrites_to_localized_fallback(
+    lang: Language, unsafe: str
+) -> None:
     """Rewrite reviewed unsafe localized provider fields to the locale fallback."""
 
     raw = json.dumps(

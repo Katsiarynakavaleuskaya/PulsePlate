@@ -6933,6 +6933,21 @@ Entries are sorted by priority, then theme, then title. Theme uses `Area:` when 
     - `RU` and `ES` localization follow-ups are anchored as separate backlog items with their own target PR placeholders
     - Foundation/docs PRs remain docs-only and do not carry mascot or App Icon binary asset promotion
 
+<a id="ledger-p1-fitchef-structured-output-safety"></a>
+- [ ] P1: Check every visible FitChef structured coaching fragment
+  - Owner: backend-engineer / qa-engineer-agent
+  - Priority: P1
+  - Target PR: [#2430](https://github.com/Katsiarynakavaleuskaya/PulsePlate/pull/2430)
+  - Status: In review. Provider activation and consent remain separate decisions.
+  - Reason: A single unsafe recommendation could survive normalization in either
+    structured scenario. VIP fallback could also repeat an unchecked goal.
+  - Links: [Structured coaching contract](../contracts/FITCHEF_STRUCTURED_COACH_CONTRACT.md),
+    [provider rollout boundary](#ledger-p1-fitchef-agent-api-opt-in-transport),
+    `tests/edges/test_fitchef_output_safety.py`, `tests/test_fitchef_structured_api.py`.
+  - DoD: Verify 91 VIP and 117 PRO single-position cases, safe controls,
+    checked personalization, whole-draft replacement, final template rejection
+    and unchanged route, source, warning and quota behavior.
+
 <a id="ledger-p1-fitchef-agent-api-opt-in-transport"></a>
 - [ ] P1: FitChef opt-in Perplexity Agent API text transport
   - Owner: backend-engineer / product AI / security-auditor

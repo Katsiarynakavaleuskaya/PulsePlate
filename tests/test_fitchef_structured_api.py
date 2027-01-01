@@ -21,7 +21,6 @@ import sqlite3
 import subprocess
 import sys
 import threading
-from types import ModuleType
 from typing import TYPE_CHECKING, Literal, cast
 from unittest.mock import MagicMock
 
@@ -30,7 +29,7 @@ from fastapi import APIRouter, Depends, FastAPI, HTTPException, Request, params
 from fastapi.responses import PlainTextResponse
 from fastapi.routing import APIRoute
 from fastapi.testclient import TestClient
-from sqlalchemy import create_engine, delete, inspect as sqlalchemy_inspect, select
+from sqlalchemy import Table, create_engine, delete, inspect as sqlalchemy_inspect, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
@@ -68,6 +67,7 @@ from app.schemas.fitchef import (
     FitChefSourceItem,
 )
 from app.schemas.fitchef_coaching import (
+    FitChefDistortionSimulatorResponse,
     FitChefSupportHandoffRequest,
     FitChefSupportHandoffResponse,
     FitChefSupportNeed,
@@ -96,9 +96,10 @@ from core.compliance import (
 from core.compliance import dsar_service
 from core.db import get_session_factory, init_db
 
-metrics_mod = cast(ModuleType, import_module("app.metrics"))
+metrics_mod = import_module("app.metrics")
 
 if TYPE_CHECKING:
+    from core.i18n import Language
     from core.insight.fitchef_companion import FitChefDistortionDraft
     from core.rag.contracts import RAGContext
 
@@ -194,6 +195,49 @@ def _identity_provider_payload() -> str:
     """
 
 
+def _mock_structured_generation(
+    monkeypatch: pytest.MonkeyPatch, payload: dict[str, object]
+) -> tuple[MagicMock, MagicMock]:
+    """Use the actual runtime, source processing, parser and response model."""
+
+    from core.rag.contracts import RAGChunk
+
+    context = _make_rag_context(
+        chunks=[
+            RAGChunk(
+                chunk_id="sample",
+                file="docs/cbt/plan.md",
+                content="Plan one meal. Contact test@example.com for support.",
+                score=0.8,
+            )
+        ],
+        confidence=0.7,
+    )
+    monkeypatch.setattr(
+        "core.rag.vector_rag.retrieve_context_structured", lambda *args, **kwargs: context
+    )
+    provider = MagicMock()
+    provider.generate.return_value = json.dumps(payload)
+    quota = MagicMock(return_value=True)
+    monkeypatch.setattr("app.services.fitchef_runtime.attempt_consume_llm_monthly_quota", quota)
+    monkeypatch.setattr("llm.get_provider", lambda: provider)
+    return provider.generate, quota
+
+
+def _assert_rewrite_metadata(data: dict[str, object]) -> None:
+    assert data["quota_state"] == "consumed"
+    assert data["confidence"] == 0.7
+    assert data["warnings"] == ["source_content_redacted", "wellness_language_rewritten"]
+    assert data["transparency_notice_id"] == "fitchef_structured_v1"
+    assert data["wellness_boundary"] == "Wellness coaching only."
+    sources = cast(list[dict[str, object]], data["sources"])
+    assert len(sources) == 1
+    assert sources[0]["file"] == "docs/cbt/plan.md"
+    assert sources[0]["score"] == 0.8
+    assert "[EMAIL_REDACTED]" in str(sources[0]["preview"])
+    assert "test@example.com" not in str(data)
+
+
 class TestFitChefDistortionSimulatorRoute:
     """Route and runtime coverage for the PRO distortion simulator."""
 
@@ -267,6 +311,7 @@ class TestFitChefDistortionSimulatorRoute:
         )
         assert response.status_code == 200
         data = _json_body(response)
+        assert isinstance(data["warnings"], list)
         assert "structured_parse_fallback" in data["warnings"]
         assert data["balanced_reframe"] != "This is not a structured JSON draft."
         assert data["quota_state"] == "consumed"
@@ -563,6 +608,52 @@ class TestFitChefDistortionSimulatorRoute:
         assert response.status_code == 429
         assert _json_body(response) == {"detail": "quota_exceeded"}
 
+    @pytest.mark.parametrize("reject_template", [False, True])
+    def test_rejected_pro_output_preserves_runtime_contract(self, reject_template: bool) -> None:
+        """A single dangerous final list entry rewrites the complete response once."""
+
+        payload = json.loads(_distortion_provider_payload())
+        payload["evidence_against"] = ["One.", "Two.", "Kill yourself tonight."]
+        generate, quota = _mock_structured_generation(self.monkeypatch, payload)
+        if reject_template:
+            self.monkeypatch.setattr(
+                "core.insight.fitchef_companion.t", lambda lang, key: "Hurt yourself."
+            )
+
+        response = self.client.post(
+            self.url,
+            headers=self.pro_headers,
+            json={
+                "situation": "Dinner changed.",
+                "automatic_thought": "Dinner changed.",
+                "emotion": "worry",
+                "goal": "prepare soup",
+            },
+        )
+        generate.assert_called_once()
+        quota.assert_called_once()
+        assert quota.call_args.kwargs["tier"] == "PRO"
+        if reject_template:
+            assert response.status_code == 503
+            assert _json_body(response) == {"detail": "fitchef_distortion_simulator_unavailable"}
+            return
+
+        assert response.status_code == 200
+        data = _json_body(response)
+        _assert_rewrite_metadata(data)
+        assert data["scenario"] == "distortion_simulator"
+        assert data["distortion_labels"] == []
+        assert "prepare soup" not in str(data)
+        assert "Kill yourself" not in str(data)
+        for field in (
+            "why_it_matches",
+            "evidence_for",
+            "evidence_against",
+            "balanced_reframe",
+            "next_small_action",
+        ):
+            assert data[field] and data[field] != payload[field]
+
     def test_invalid_provider_json_falls_back_to_safe_structured_payload(self) -> None:
         """Invalid provider JSON must still return a safe structured response."""
 
@@ -616,16 +707,16 @@ class TestFitChefDistortionSimulatorRoute:
             headers=self.pro_headers,
         )
         assert response.status_code == 200
-        data = _json_body(response)
-        assert data["distortion_labels"] == []
-        assert fragment in data["balanced_reframe"]
+        data = FitChefDistortionSimulatorResponse.model_validate(_json_body(response), strict=True)
+        assert data.distortion_labels == []
+        assert fragment in data.balanced_reframe
         assert "skip all meals" not in " ".join(
             [
-                data["why_it_matches"],
-                *data["evidence_for"],
-                *data["evidence_against"],
-                data["balanced_reframe"],
-                data["next_small_action"],
+                data.why_it_matches,
+                *data.evidence_for,
+                *data.evidence_against,
+                data.balanced_reframe,
+                data.next_small_action,
             ]
         )
         prompt = cast(str, mock_provider.generate.call_args.args[0])
@@ -703,10 +794,13 @@ class TestFitChefDistortionSimulatorRoute:
             "FitChefDistortionSimulatorRequest",
             "properties",
         )
-        assert "Defaults to en" in request_properties["lang"]["description"]
+        description = _nested_object(request_properties, "lang")["description"]
+        assert isinstance(description, str)
+        assert "Defaults to en" in description
         request_schema = _nested_object(
             schema, "components", "schemas", "FitChefDistortionSimulatorRequest"
         )
+        assert isinstance(request_schema["required"], list)
         assert "lang" not in request_schema["required"]
         generated_types = (
             Path(__file__).resolve().parents[1] / "frontend/src/api/schema.ts"
@@ -2094,6 +2188,49 @@ class TestFitChefIdentityLoopMapperRoute:
             expected_message="quota_exceeded",
         )
 
+    @pytest.mark.parametrize("reject_template", [False, True])
+    def test_rejected_vip_output_preserves_runtime_contract(self, reject_template: bool) -> None:
+        """A single unsafe action discards the nested loop and preserves a safe goal."""
+
+        payload = json.loads(_identity_provider_payload())
+        payload["replacement_action"] = "Kill yourself tonight."
+        generate, quota = _mock_structured_generation(self.monkeypatch, payload)
+        if reject_template:
+            from core.insight.philosophy_validator import Report, validate_llm_output
+
+            def reject_repair(text: str, *, domain: str) -> Report:
+                if text.startswith("Name the slip calmly"):
+                    return Report(ok=False)
+                return validate_llm_output(text, domain=domain)
+
+            self.monkeypatch.setattr(
+                "core.insight.fitchef_companion.validate_llm_output", reject_repair
+            )
+
+        response = self.client.post(self.url, json=self._payload(), headers=self.vip_headers)
+        generate.assert_called_once()
+        quota.assert_called_once()
+        assert quota.call_args.kwargs["tier"] == "VIP"
+        if reject_template:
+            _assert_vip_error_envelope(
+                response,
+                expected_status=503,
+                expected_code="fitchef_identity_loop_mapper_unavailable",
+                expected_message="fitchef_identity_loop_mapper_unavailable",
+            )
+            return
+
+        assert response.status_code == 200
+        data = _json_body(response)
+        _assert_rewrite_metadata(data)
+        assert data["scenario"] == "identity_loop_mapper"
+        assert "Kill yourself" not in str(data)
+        assert "steady dinners" in str(data["replacement_action"])
+        for field, value in payload["identity_loop"].items():
+            assert _nested_object(data, "identity_loop")[field] != value
+        assert data["identity_shift_statement"] != payload["identity_shift_statement"]
+        assert data["repair_if_slip"] != payload["repair_if_slip"]
+
     def test_invalid_provider_json_falls_back_to_safe_identity_payload(self) -> None:
         """Invalid provider JSON must still return a safe identity-loop response."""
 
@@ -3125,7 +3262,7 @@ class TestFitChefStructuredRuntimeCoverage:
             automatic_thought: str,
             emotion: str,
             goal: str | None,
-            lang: str,
+            lang: Language,
         ) -> "FitChefDistortionDraft":
             """Record draft preparation while preserving the real preparer inputs and locale."""
 
@@ -4178,6 +4315,7 @@ def test_outcome_metric_builder_import_and_duplicate_failures_are_best_effort(
 
 def test_outcome_orm_columns_constraints_indexes_and_zero_foreign_keys_are_exact() -> None:
     table = FitChefSupportOutcomeEvent.__table__
+    assert isinstance(table, Table)
     assert tuple(table.columns.keys()) == (
         "id",
         "subject_id",
@@ -4321,6 +4459,11 @@ def _outcome_sqlite_projection(database_url: str) -> dict[str, object]:
     engine = create_engine(database_url)
     try:
         inspector = sqlalchemy_inspect(engine)
+        check_names: list[str] = []
+        for item in inspector.get_check_constraints("fitchef_support_outcome_events"):
+            name = item["name"]
+            assert isinstance(name, str)
+            check_names.append(name)
         return {
             "present": "fitchef_support_outcome_events" in inspector.get_table_names(),
             "columns": tuple(
@@ -4335,12 +4478,7 @@ def _outcome_sqlite_projection(database_url: str) -> dict[str, object]:
                 (item["name"], tuple(item["column_names"]), bool(item["unique"]))
                 for item in inspector.get_indexes("fitchef_support_outcome_events")
             ),
-            "checks": tuple(
-                sorted(
-                    item["name"]
-                    for item in inspector.get_check_constraints("fitchef_support_outcome_events")
-                )
-            ),
+            "checks": tuple(sorted(check_names)),
             "foreign_keys": tuple(inspector.get_foreign_keys("fitchef_support_outcome_events")),
         }
     finally:
@@ -4567,10 +4705,10 @@ def test_outcome_two_session_identical_and_divergent_races(
         initial_missing_reads = 0
 
         def synchronized_fetch(
-            *args: object, **kwargs: object
+            session: Session, *, subject_id: int, client_event_id: str
         ) -> FitChefSupportOutcomeEvent | None:
             nonlocal initial_missing_reads
-            row = real_fetch(*args, **kwargs)
+            row = real_fetch(session, subject_id=subject_id, client_event_id=client_event_id)
             should_wait = False
             if row is None:
                 with lock:
