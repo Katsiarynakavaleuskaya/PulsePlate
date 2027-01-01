@@ -22,8 +22,32 @@ nonisolated public protocol HTTPClientProtocol: Sendable {
 nonisolated public final class HTTPClient: HTTPClientProtocol, Sendable {
     private let session: URLSession
 
-    public init(session: URLSession = .shared) {
+    private let privateTransport: Bool
+
+    public init(session: URLSession = .shared, privateTransport: Bool = false) {
         self.session = session
+        self.privateTransport = privateTransport
+    }
+
+    static func isolated() -> HTTPClient {
+        let config = URLSessionConfiguration.ephemeral
+        config.httpShouldSetCookies = false
+        config.httpCookieStorage = nil
+        config.urlCredentialStorage = nil
+        config.urlCache = nil
+        config.requestCachePolicy = .reloadIgnoringLocalCacheData
+        return HTTPClient(session: URLSession(configuration: config), privateTransport: true)
+    }
+
+    private final class RefuseRedirects: NSObject, URLSessionTaskDelegate {
+        func urlSession(
+            _ session: URLSession, task: URLSessionTask,
+            willPerformHTTPRedirection response: HTTPURLResponse,
+            newRequest request: URLRequest,
+            completionHandler: @escaping @Sendable (URLRequest?) -> Void
+        ) {
+            completionHandler(nil)
+        }
     }
 
     private func makeDecoder() -> JSONDecoder {
@@ -39,8 +63,13 @@ nonisolated public final class HTTPClient: HTTPClientProtocol, Sendable {
         let data: Data
         let response: URLResponse
         do {
-            (data, response) = try await session.data(for: request)
+            if privateTransport {
+                (data, response) = try await session.data(for: request, delegate: RefuseRedirects())
+            } else {
+                (data, response) = try await session.data(for: request)
+            }
         } catch {
+            if privateTransport { throw APIError.transport("Request failed") }
             // Transport-only: keep separate from HTTP status-based API errors.
             let nsError = error as NSError
             throw APIError.transport("\(nsError.localizedDescription) (code: \(nsError.code))")
@@ -48,6 +77,22 @@ nonisolated public final class HTTPClient: HTTPClientProtocol, Sendable {
 
         guard let httpResponse = response as? HTTPURLResponse else {
             throw APIError.invalidResponse
+        }
+
+        if privateTransport {
+            if httpResponse.statusCode == 422 {
+                // Keep the validation recovery action without exposing a server
+                // message, field location or rejected input in local diagnostics.
+                throw APIError.validation(ValidationErrorResponse(detail: [
+                    ValidationErrorItem(loc: [], msg: "Invalid input", type: "validation")
+                ]))
+            }
+            guard (200...299).contains(httpResponse.statusCode) else {
+                throw APIError.api(statusCode: httpResponse.statusCode, message: "Request rejected")
+            }
+            guard httpResponse.statusCode == 204 || httpResponse.mimeType == "application/json" else {
+                throw APIError.invalidResponse
+            }
         }
 
         switch httpResponse.statusCode {
@@ -77,7 +122,7 @@ nonisolated public final class HTTPClient: HTTPClientProtocol, Sendable {
         do {
             return try makeDecoder().decode(T.self, from: data)
         } catch {
-            let message = error.localizedDescription
+            let message = privateTransport ? "Invalid response" : error.localizedDescription
             throw APIError.decodingFailed(message)
         }
     }

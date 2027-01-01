@@ -1,5 +1,6 @@
 """Tests for additive provenance fields on app food schema."""
 
+import json
 import math
 
 import pytest
@@ -11,6 +12,39 @@ from app.schemas.food import (
     _parse_json_inputs,
     _parse_json_mapping,
 )
+
+
+@pytest.mark.parametrize("populated", [False, True])
+def test_food_parquet_record_round_trips_empty_and_nested_provenance(populated: bool) -> None:
+    from core.schemas import FoodItem as CatalogItem
+    from scripts.build_food_db import parquet_record
+
+    item = CatalogItem(
+        id="test",
+        canonical_name="яблоко",
+        group="fruit",
+        source="fixture",
+        version_date="2026-12-31",
+        kcal=52,
+        protein_g=0.3,
+        fat_g=0.2,
+        carbs_g=14,
+        flags=["GF"],
+        nutrition_inputs=[{"source": "источник", "raw_payload": {}}] if populated else [],
+        nutrition_provenance={"kcal": "источник"} if populated else {},
+        nutrition_nutrient_confidence={"kcal": 0.9} if populated else {},
+    )
+    row = parquet_record(item)
+    for key in (
+        "flags",
+        "nutrition_inputs",
+        "nutrition_provenance",
+        "nutrition_nutrient_confidence",
+    ):
+        encoded = row[key]
+        assert isinstance(encoded, str)
+        row[key] = json.loads(encoded)
+    assert row == item.model_dump()
 
 
 def test_food_item_parses_additive_nutrition_metadata_from_strings() -> None:

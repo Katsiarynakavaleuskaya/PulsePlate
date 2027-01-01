@@ -2,6 +2,7 @@ import SwiftUI
 import Charts
 
 struct ProgressViewPP: View {
+    @Environment(AccountProfileModel.self) private var account: AccountProfileModel?
     @StateObject private var nutritionService = NutritionService()
     @StateObject private var weeklyHealthKit = HealthKitManager()
     @ObservedObject private var localization = LocalizationManager.shared
@@ -27,7 +28,7 @@ struct ProgressViewPP: View {
                     }
                     .buttonStyle(.plain)
 
-                    if nutritionService.isLoading {
+                    if nutritionService.isLoading || nutritionService.dataID != account?.dataID {
                         ProgressGlassCard {
                             HStack(spacing: PPDesignTokens.Spacing.medium) {
                                 ProgressView()
@@ -53,7 +54,7 @@ struct ProgressViewPP: View {
                                     .font(PPDesignTokens.Typography.caption)
                                     .foregroundStyle(PPDesignTokens.ColorToken.textSecondary)
                                 PPButton(localization.localized("progress.action.refresh"), variant: .primary) {
-                                    Task { await nutritionService.fetchNutritionData(for: Date()) }
+                                    Task { await nutritionService.fetchNutritionData(for: Date(), account: account) }
                                 }
                             }
                         }
@@ -74,8 +75,8 @@ struct ProgressViewPP: View {
             .navigationDestination(isPresented: $showProSetup) {
                 ProfileView()
             }
-            .task {
-                await nutritionService.fetchNutritionData(for: Date())
+            .task(id: account?.dataID) {
+                await nutritionService.fetchNutritionData(for: Date(), account: account)
             }
         }
         .accessibilityElement(children: .contain)
@@ -287,7 +288,7 @@ struct ProgressViewPP: View {
                     EmptyView()
                 case .retry:
                     PPButton(localization.localized("plate.action.retry"), variant: .primary) {
-                        Task { await nutritionService.fetchNutritionData(for: Date()) }
+                        Task { await nutritionService.fetchNutritionData(for: Date(), account: account) }
                     }
                 case .openProfile:
                     PPButton(localization.localized("plate.action.open_profile"), variant: .secondary) {

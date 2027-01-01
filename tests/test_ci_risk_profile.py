@@ -403,6 +403,26 @@ def test_payment_reconciliation_contract_test_hits_billing_group() -> None:
     assert profile.contract_risk_groups == ("billing_entitlement",)
 
 
+def test_account_auth_test_alone_selects_openapi_contract() -> None:
+    profile = risk_profile.build_risk_profile(["tests/test_account_auth.py"])
+
+    assert profile.openapi_contract is True
+    assert profile.run_backend_blocking is True
+    assert profile.run_security is True
+    assert profile.run_openapi_sync is True
+    assert profile.contract_risk_groups == ("openapi_contract",)
+
+
+@pytest.mark.parametrize(
+    "path", ["tests/test_account_auth_extra.py", "tests/nested/test_account_auth.py"]
+)
+def test_account_auth_lookalikes_do_not_select_openapi_contract(path: str) -> None:
+    profile = risk_profile.build_risk_profile([path])
+
+    assert profile.openapi_contract is False
+    assert "openapi_contract" not in profile.contract_risk_groups
+
+
 def test_openapi_only_change_still_runs_blocking_and_sync() -> None:
     profile = risk_profile.build_risk_profile(
         ["scripts/generate_openapi.py"],

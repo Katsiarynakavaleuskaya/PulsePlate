@@ -6,42 +6,227 @@ EN: Declarative models for core application domain with CHECK constraints.
 
 from __future__ import annotations
 
-from datetime import datetime
-from typing import Any
+from datetime import date, datetime
+from typing import Any, cast
 
 from sqlalchemy import (
+    DDL,
     JSON,
+    BigInteger,
     CheckConstraint,
+    Date,
     DateTime,
     Float,
     ForeignKey,
     Index,
     Integer,
     String,
+    Table,
     Text,
     UniqueConstraint,
+    event,
     func,
+    select,
     text,
 )
 from sqlalchemy.dialects import postgresql
 from sqlalchemy.ext.mutable import MutableDict, MutableList
-from sqlalchemy.orm import Mapped, mapped_column
+from sqlalchemy.orm import Mapped, column_property, mapped_column
 
 from .db import Base
+
+
+class AccountOwner(Base):
+    """Permanent account state for exactly one contact-free User."""
+
+    __tablename__ = "account_owners"
+    __table_args__ = (UniqueConstraint("account_ref", name="uq_account_owners_ref"),)
+
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id"), primary_key=True)
+    account_ref: Mapped[str] = mapped_column(String(43))
+    account_status: Mapped[str] = mapped_column(String(24), server_default="active")
+    session_generation: Mapped[int] = mapped_column(Integer, server_default="0")
 
 
 class User(Base):
     """RU: Пользователь приложения. EN: Application user entity."""
 
     __tablename__ = "users"
-    __table_args__ = (Index("ix_users_email", "email", unique=True),)
+    __table_args__ = (
+        Index("ix_users_email", "email", unique=True),
+        CheckConstraint(
+            "(email IS NULL AND name IS NULL) OR (email IS NOT NULL AND name IS NOT NULL)",
+            name="ck_users_contact_origin",
+        ),
+    )
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
-    email: Mapped[str] = mapped_column(String(320), nullable=False)
-    name: Mapped[str] = mapped_column(String(255), nullable=False)
+    email: Mapped[str | None] = mapped_column(String(320))
+    name: Mapped[str | None] = mapped_column(String(255))
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), nullable=False
     )
+    # One correlated PK lookup in the User statement, even for paginated reads.
+    is_account_owner: Mapped[bool] = column_property(
+        select(AccountOwner.user_id)
+        .where(AccountOwner.user_id == id)
+        .correlate_except(AccountOwner)
+        .exists()
+    )
+
+
+class AccountIdentity(Base):
+    """Verified provider binding. Multiple identities can belong to one User."""
+
+    __tablename__ = "account_identities"
+
+    subject_digest: Mapped[str] = mapped_column(String(64), primary_key=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("account_owners.user_id"), index=True)
+    status: Mapped[str] = mapped_column(String(24), server_default="active")
+    # Every ORM update rotates the binding, including reactivation or a move
+    # back to the original owner. Sessions never follow an identity change.
+    binding_version: Mapped[int] = mapped_column(
+        BigInteger, server_default="1", onupdate=text("binding_version + 1")
+    )
+    changed_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), onupdate=func.now()
+    )
+
+
+class AccountAttempt(Base):
+    """One-time login challenge. Times are UTC Unix seconds."""
+
+    __tablename__ = "account_attempts"
+
+    state_digest: Mapped[str] = mapped_column(String(64), primary_key=True)
+    nonce: Mapped[str] = mapped_column(String(43))
+    client_scope: Mapped[str] = mapped_column(String(64))
+    expires_at: Mapped[int] = mapped_column(BigInteger, index=True)
+
+
+class AccountSession(Base):
+    """Opaque client credentials never enter the database."""
+
+    __tablename__ = "account_sessions"
+
+    token_digest: Mapped[str] = mapped_column(String(64), primary_key=True)
+    account_ref: Mapped[str] = mapped_column(String(43))
+    subject_digest: Mapped[str] = mapped_column(
+        ForeignKey("account_identities.subject_digest"), index=True
+    )
+    generation: Mapped[int] = mapped_column(Integer)
+    binding_version: Mapped[int] = mapped_column(BigInteger)
+    expires_at: Mapped[int] = mapped_column(BigInteger, index=True)
+    idle_until: Mapped[int] = mapped_column(BigInteger)
+
+
+class _AccountOwned:
+    """An opaque permanent owner, independent of legacy numeric subjects."""
+
+    account_ref: Mapped[str] = mapped_column(
+        String(43),
+        ForeignKey("account_owners.account_ref", ondelete="CASCADE"),
+        primary_key=True,
+        sort_order=-1,
+    )
+
+
+class AccountProfile(_AccountOwned, Base):
+    __tablename__ = "account_profiles"
+
+    revision: Mapped[int] = mapped_column(BigInteger)
+    sex: Mapped[str] = mapped_column(String(8))
+    age: Mapped[int] = mapped_column(Integer)
+    age_observed_on: Mapped[date] = mapped_column(Date)
+    height_cm: Mapped[float] = mapped_column(Float)
+    weight_kg: Mapped[float] = mapped_column(Float)
+    activity: Mapped[str] = mapped_column(String(16))
+    goal: Mapped[str] = mapped_column(String(16))
+    units: Mapped[str] = mapped_column(String(8))
+    diet_flags: Mapped[list[str] | None] = mapped_column(JSON)
+    updated_at: Mapped[int] = mapped_column(BigInteger)
+
+
+class AccountProfileGoal(_AccountOwned, Base):
+    __tablename__ = "account_profile_goals"
+    __table_args__ = (
+        Index(
+            "uq_account_profile_current_goal",
+            "account_ref",
+            unique=True,
+            postgresql_where=text("superseded_by IS NULL"),
+            sqlite_where=text("superseded_by IS NULL"),
+        ),
+        CheckConstraint(
+            "version_ref <> supersedes AND version_ref <> superseded_by",
+            name="ck_account_goal_not_self",
+        ),
+    )
+
+    version_ref: Mapped[str] = mapped_column(String(32), primary_key=True)
+    goal_ref: Mapped[str] = mapped_column(String(32))
+    supersedes: Mapped[str | None] = mapped_column(String(32))
+    superseded_by: Mapped[str | None] = mapped_column(String(32))
+    status: Mapped[str] = mapped_column(String(16))
+    code: Mapped[str] = mapped_column(String(32))
+    starts_on: Mapped[date] = mapped_column(Date)
+    ends_before: Mapped[date] = mapped_column(Date)
+    confirmed_at: Mapped[int] = mapped_column(BigInteger)
+    permission_ref: Mapped[str | None] = mapped_column(String(32))
+    permission_notice: Mapped[str | None] = mapped_column(String(64))
+    granted_at: Mapped[int | None] = mapped_column(BigInteger)
+    restricted_at: Mapped[int | None] = mapped_column(BigInteger)
+
+
+class AccountProfilePreview(_AccountOwned, Base):
+    __tablename__ = "account_profile_previews"
+
+    preview_ref: Mapped[str] = mapped_column(String(32), primary_key=True)
+    expires_at: Mapped[int] = mapped_column(BigInteger)
+    reviewed: Mapped[dict[str, Any]] = mapped_column(JSON)
+
+
+class AccountProfileReceipt(_AccountOwned, Base):
+    __tablename__ = "account_profile_receipts"
+
+    operation_id: Mapped[str] = mapped_column(String(128), primary_key=True)
+    preview_ref: Mapped[str] = mapped_column(String(32))
+    revision: Mapped[int] = mapped_column(BigInteger)
+    confirmed_at: Mapped[int] = mapped_column(BigInteger)
+
+
+PROFILE_TABLES = (
+    cast(Table, AccountProfile.__table__),
+    cast(Table, AccountProfileGoal.__table__),
+    cast(Table, AccountProfilePreview.__table__),
+    cast(Table, AccountProfileReceipt.__table__),
+)
+
+# Standalone metadata.create_all() must afford the same isolation as Alembic.
+_OWNER_CHECK = "account_ref = NULLIF(current_setting('app.current_account_ref', true), '')"
+for _table in PROFILE_TABLES:
+    # Managed PostgreSQL stores must run the revision before application startup.
+    # This event runs only if create_all actually tries to create a missing table.
+    event.listen(
+        _table,
+        "before_create",
+        DDL("""
+            DO $profile$
+            BEGIN
+                IF pg_catalog.to_regclass('public.alembic_version') IS NOT NULL THEN
+                    RAISE EXCEPTION 'Run Alembic upgrade before creating account profile tables';
+                END IF;
+            END
+            $profile$
+            """).execute_if(dialect="postgresql"),
+    )
+    for _ddl in (
+        "ALTER TABLE %(fullname)s ENABLE ROW LEVEL SECURITY",
+        "ALTER TABLE %(fullname)s FORCE ROW LEVEL SECURITY",
+        "CREATE POLICY profile_owner ON %(fullname)s "
+        f"USING ({_OWNER_CHECK}) WITH CHECK ({_OWNER_CHECK})",
+    ):
+        event.listen(_table, "after_create", DDL(_ddl).execute_if(dialect="postgresql"))
 
 
 class Recipe(Base):
@@ -334,4 +519,15 @@ class AnalyzerStateModel(Base):
     )
 
 
-__all__: list[str] = ["User", "Recipe", "Meal", "FoodItem", "ContextEntry", "AnalyzerStateModel"]
+__all__: list[str] = [
+    "AccountIdentity",
+    "AccountOwner",
+    "AccountAttempt",
+    "AccountSession",
+    "User",
+    "Recipe",
+    "Meal",
+    "FoodItem",
+    "ContextEntry",
+    "AnalyzerStateModel",
+]

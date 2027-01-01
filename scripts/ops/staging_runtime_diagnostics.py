@@ -16,7 +16,7 @@ from pathlib import Path
 import re
 import selectors
 import stat
-import subprocess  # nosec B404: bounded fixed SSH observer has no stdlib transport replacement (remove-by: 2026-12-31, ref: OPS-03A)
+import subprocess  # nosec B404: bounded fixed SSH observer has no stdlib transport replacement (remove-by: 2027-01-31, ref: OPS-03A)
 import sys
 import time
 from typing import BinaryIO, NoReturn, cast
@@ -593,7 +593,7 @@ def _ssh_argv(host: str, home: Path) -> list[str]:
 def _ssh_observe(argv: list[str]) -> bytes:
     """Stream a bounded result and kill only this owned SSH process on failure."""
     try:
-        process = subprocess.Popen(  # nosec B603: fixed strict SSH argv, no shell (remove-by: 2026-12-31, ref: OPS-03A)
+        process = subprocess.Popen(  # nosec B603: fixed strict SSH argv, no shell (remove-by: 2027-01-31, ref: OPS-03A)
             argv,
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,

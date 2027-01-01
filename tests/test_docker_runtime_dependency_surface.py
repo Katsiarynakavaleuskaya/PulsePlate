@@ -10352,6 +10352,32 @@ def _dep_source_fixture(
         target[ci] = ("100644", b"premature pin")
     elif fault == "symlink":
         target["Dockerfile"] = ("120000", b"other")
+    return _pinned_publisher_fixture(
+        api,
+        node,
+        base,
+        target,
+        pin,
+        paths,
+        fault,
+        number=2535 if fault == "old-pr" else 3001,
+        branch="other" if fault == "branch" else "codex/dep-source-01-december-native-review",
+    )
+
+
+def _pinned_publisher_fixture(
+    api: dict[str, Any],
+    node: Callable[..., str],
+    base: str,
+    target: dict[str, tuple[str, bytes]],
+    pin: bytes,
+    paths: set[str],
+    fault: str | None,
+    *,
+    number: int,
+    branch: str,
+) -> tuple[dict[str, Any], dict[str, Any], dict[str, str], set[str]]:
+    ci, cd = ".github/workflows/ci.yml", ".github/workflows/cd.yml"
     controller = node(base, target, "K")
     wired = dict(target)
     updated = f"  ALERTMANAGER_CONTROLLER_SOURCE: '{controller}'".encode()
@@ -10384,8 +10410,6 @@ def _dep_source_fixture(
         "object": {"type": "commit", "sha": base},
     }
     repo = {"full_name": runtime_surface.CADDY_REPOSITORY, "id": 1043311030}
-    number = 2535 if fault == "old-pr" else 3001
-    branch = "other" if fault == "branch" else "codex/dep-source-01-december-native-review"
     pr = {
         "number": number,
         "head": {"sha": callers, "repo": repo, "ref": branch},
@@ -10534,6 +10558,191 @@ def test_dep_source_reader_rejects_missing_or_coerced_identity(
             historical=False,
         )
     assert calls == calls_expected
+
+
+_AM_IOS_TEST_PINS = {
+    "scripts/ci/fetch_docker_source_artifacts.py",
+    "scripts/deploy.sh",
+    "scripts/deploy_production.sh",
+    "scripts/ops/verify_staging_dispatch.py",
+    "tests/test_deploy_contract_scripts.py",
+}
+
+
+def _am_ios_fixture(
+    monkeypatch: pytest.MonkeyPatch, fault: str | None = None
+) -> tuple[dict[str, Any], dict[str, Any], dict[str, str], set[str]]:
+    """Use only synthetic B/K/W identities, including the reviewed blob pairs."""
+    api, blob, node = _publisher_git_fixture_objects(None)
+    paths = _AM_IOS_TEST_PINS | {
+        ".secrets.baseline",
+        "scripts/ci/check_docker_runtime_dependency_surface.py",
+        "tests/test_docker_runtime_dependency_surface.py",
+        "scripts/AGENTS.md",
+    }
+    assert paths == runtime_surface._AM_IOS_PATHS
+    assert _AM_IOS_TEST_PINS == runtime_surface._AM_IOS_BLOBS.keys()
+    original = {}
+    target = {}
+    for path in paths:
+        mode = (
+            "100755" if path in ("scripts/deploy.sh", "scripts/deploy_production.sh") else "100644"
+        )
+        original[path] = (mode, b"old " + path.encode())
+        target[path] = (mode, b"new " + path.encode())
+    monkeypatch.setattr(
+        runtime_surface,
+        "_AM_IOS_BLOBS",
+        {p: (blob(original[p][1]), blob(target[p][1])) for p in _AM_IOS_TEST_PINS},
+    )
+
+    def baseline(line: int, *, verified: bool = False) -> tuple[str, bytes]:
+        filename = "scripts/ci/fetch_docker_source_artifacts.py"
+        row = {"filename": filename, "line_number": line, "is_verified": verified}
+        report = {"generated_at": "2026-12-31T01:00:00Z", "results": {filename: [row]}}
+        return "100644", json.dumps(report).encode()
+
+    original[".secrets.baseline"] = baseline(20)
+    target[".secrets.baseline"] = baseline(40, verified=fault == "baseline")
+
+    pin = b"  ALERTMANAGER_CONTROLLER_SOURCE: 'afec09cf3c6d7e2afc4cddba5faffdda120a6a5d'"  # pragma: allowlist secret - public controller
+    ci = ".github/workflows/ci.yml"
+    for path in (ci, ".github/workflows/cd.yml"):
+        content = pin + b" # immutable controller\n" + path.encode()
+        if fault == "duplicate":
+            content = pin + b"\n" + content
+        original[path] = target[path] = ("100755" if fault == "caller-mode" else "100644", content)
+    if fault == "mode":
+        for files in (original, target):
+            files["scripts/deploy.sh"] = ("100644", files["scripts/deploy.sh"][1])
+    if fault == "original":
+        original["scripts/deploy.sh"] = ("100755", b"other wrapper")
+    base = node(None, original, "B")
+    monkeypatch.setattr(runtime_surface, "_AM_IOS_BASE", None if fault == "pending" else base)
+    if fault == "base":
+        monkeypatch.setattr(runtime_surface, "_AM_IOS_BASE", "f" * 40)
+    if fault in _AM_IOS_TEST_PINS:
+        assert fault is not None
+        target[fault] = (target[fault][0], b"unreviewed")
+    elif fault == "missing":
+        target["scripts/AGENTS.md"] = original["scripts/AGENTS.md"]
+    elif fault == "delete":
+        del target["scripts/AGENTS.md"]
+    elif fault == "extra":
+        target["ios/extra.swift"] = ("100644", b"other source")
+    elif fault == "premature":
+        target[ci] = ("100644", b"unapproved change")
+    return _pinned_publisher_fixture(
+        api,
+        node,
+        base,
+        target,
+        pin,
+        paths,
+        fault,
+        number=2549 if fault == "old-pr" else 3002,
+        branch="other" if fault == "branch" else "codex/ac02-alertmanager-ios-ci-transition",
+    )
+
+
+@pytest.mark.parametrize(
+    "fault,reason",
+    [
+        ("pending", "publisher_am_ios_identity"),
+        ("base", "publisher_am_ios_identity"),
+        ("old-pr", "publisher_am_ios_identity"),
+        ("branch", "publisher_repair_complete_maintenance_delta"),
+        ("extra", "publisher_repair_complete_maintenance_delta"),
+        ("premature", "publisher_repair_complete_maintenance_delta"),
+        ("original", "publisher_am_ios_blob"),
+        ("missing", "publisher_am_ios_inventory"),
+        ("baseline", "publisher_am_ios_baseline"),
+        ("mode", "publisher_am_ios_regular_file"),
+        ("delete", "publisher_am_ios_regular_file"),
+        ("caller-mode", "publisher_am_ios_regular_caller"),
+        ("one-pin", "publisher_am_ios_caller_delta"),
+        ("parent", "publisher_am_ios_caller_delta"),
+        ("caller-extra", "publisher_repair_complete_maintenance_delta"),
+        ("duplicate", "publisher_am_ios_caller_pin"),
+        (".github/workflows/ci.yml", "publisher_am_ios_caller_pin"),
+        (".github/workflows/cd.yml", "publisher_am_ios_caller_pin"),
+        *((p, "publisher_am_ios_blob") for p in sorted(_AM_IOS_TEST_PINS)),
+    ],
+)
+def test_am_ios_repair_rejects_unreviewed_material(
+    monkeypatch: pytest.MonkeyPatch, fault: str, reason: str
+) -> None:
+    from scripts.ci.prometheus_source_image import QualificationError
+
+    api, pr, grant, _ = _am_ios_fixture(monkeypatch, fault)
+    with pytest.raises((QualificationError, ValueError), match=f"^{reason}$"):
+        runtime_surface._publisher_repair_material(
+            api.__getitem__, grant["base"], grant["controller"], grant["callers"], pr
+        )
+
+
+@pytest.mark.parametrize("historical", [False, True])
+def test_am_ios_repair_requires_exact_live_and_historical_delta(
+    monkeypatch: pytest.MonkeyPatch, historical: bool
+) -> None:
+    from scripts.ci.prometheus_source_image import QualificationError
+
+    api, pr, grant, paths = _am_ios_fixture(monkeypatch)
+    read = api.__getitem__
+    runtime_surface._publisher_repair_material(
+        read, grant["base"], grant["controller"], grant["callers"], pr
+    )
+    if historical:
+        pr.update(state="closed", merged=True)
+        paths.update((".github/workflows/ci.yml", ".github/workflows/cd.yml"))
+    with pytest.raises(QualificationError, match="^publisher_repair_complete_maintenance_delta$"):
+        runtime_surface.require_publisher_repair_paths(paths)
+
+    def verify(changed: set[str], receipt: dict[str, str]) -> None:
+        runtime_surface.require_dispatched_publisher_repair_paths(
+            read, 3002, receipt, changed, historical=historical
+        )
+
+    verify(paths, grant)
+    for invalid in (set(), paths - {"scripts/ops/verify_staging_dispatch.py"}, paths | {"extra"}):
+        with pytest.raises(QualificationError, match="^publisher_am_ios_reader_delta$"):
+            verify(invalid, grant)
+    with pytest.raises(QualificationError, match="^publisher_am_ios_reader_identity$"):
+        verify(paths, {**grant, "controller": grant["base"]})
+    pr["number"] = True
+    with pytest.raises(QualificationError, match="^publisher_am_ios_reader_identity$"):
+        verify(paths, grant)
+
+
+def test_am_ios_pending_base_does_not_capture_missing_grant(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from scripts.ci.prometheus_source_image import QualificationError
+
+    monkeypatch.setattr(runtime_surface, "_AM_IOS_BASE", None)
+    # Without a base, the verifier remains on its original fail-closed reader.
+    with pytest.raises(QualificationError, match="^publisher_history_reader_identity$"):
+        runtime_surface.require_dispatched_publisher_repair_paths(
+            {}.__getitem__, 3003, {}, {"scripts/ops/verify_staging_dispatch.py"}, historical=False
+        )
+
+
+def test_am_ios_neighbor_retains_ordinary_maintenance_limits(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from scripts.ci.prometheus_source_image import QualificationError
+
+    api, pr, grant, _ = _am_ios_fixture(monkeypatch)
+    pr["head"]["ref"] = "codex/ordinary-maintenance"
+    changed = {"scripts/ci/check_docker_runtime_dependency_surface.py"}
+    runtime_surface.require_dispatched_publisher_repair_paths(
+        api.__getitem__, 3002, grant, changed, historical=False
+    )
+    changed.add("scripts/ops/verify_staging_dispatch.py")
+    with pytest.raises(QualificationError, match="^publisher_repair_complete_maintenance_delta$"):
+        runtime_surface.require_dispatched_publisher_repair_paths(
+            api.__getitem__, 3002, grant, changed, historical=False
+        )
 
 
 @pytest.mark.parametrize("event", ["pull_request", "push"])

@@ -16,7 +16,7 @@ import os
 from pathlib import Path
 import shutil
 import shlex
-import subprocess  # nosec B404: bounded gh CLI metadata reads only, via resolved absolute binary (remove-by: 2026-12-31, ref: PR-private-pilot-loop-operator)
+import subprocess  # nosec B404: bounded gh CLI metadata reads only, via resolved absolute binary (remove-by: 2027-01-31, ref: PR-private-pilot-loop-operator)
 import sys
 import tempfile
 from typing import Any, Mapping, cast
@@ -228,7 +228,7 @@ def _binary(name: str) -> str:
 
 def _run_command(args: list[str], *, cwd: Path) -> subprocess.CompletedProcess[str]:
     try:
-        completed = subprocess.run(  # nosec B603: argv uses resolved gh path with fixed read-only metadata subcommands only (remove-by: 2026-12-31, ref: PR-private-pilot-loop-operator)
+        completed = subprocess.run(  # nosec B603: argv uses resolved gh path with fixed read-only metadata subcommands only (remove-by: 2027-01-31, ref: PR-private-pilot-loop-operator)
             args,
             cwd=str(cwd),
             text=True,

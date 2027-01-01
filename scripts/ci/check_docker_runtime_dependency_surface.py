@@ -3655,6 +3655,70 @@ _DEP_SOURCE_PATHS = frozenset(
 _DEP_SOURCE_CALLERS = frozenset({".github/workflows/ci.yml", ".github/workflows/cd.yml"})
 
 
+# Reviewed #2549 squash. A changed base requires a fresh designation.
+_AM_IOS_BASE = (
+    "cf98c1897f47595eb84779fbf4029983c33dbcc9"  # pragma: allowlist secret - public Git commit
+)
+_AM_IOS_BRANCH = "codex/ac02-alertmanager-ios-ci-transition"
+_AM_IOS_BLOBS = {
+    "scripts/ci/fetch_docker_source_artifacts.py": (
+        "8ae3080c69b669fe91fc3c823419b757239299b1",  # pragma: allowlist secret - public Git blob
+        "dfe7de6ab16365e21e38de7439426214e6abaca8",  # pragma: allowlist secret - Git blob
+    ),
+    "scripts/deploy.sh": (
+        "a7795ff6f502b51b3e335de40c364e5ad7e46df3",  # pragma: allowlist secret - public Git blob
+        "bff22ec0a96ba8b4b73988c2bba186f25603d40e",  # pragma: allowlist secret - Git blob
+    ),
+    "scripts/deploy_production.sh": (
+        "99883dbad27f589b15aa113c6fcfa6025a2d8fa3",  # pragma: allowlist secret - public Git blob
+        "35dec98db9c702e03924a5483aa1821dccc4705a",  # pragma: allowlist secret - Git blob
+    ),
+    _AM_HISTORY_VERIFIER: (
+        "71fa693bc0e98140f44e0cb5beaf422b2e45c9c8",  # pragma: allowlist secret - public Git blob
+        "608785b8e72fd25a8dd69800bd5b53673cb58114",  # pragma: allowlist secret - Git blob
+    ),
+    "tests/test_deploy_contract_scripts.py": (
+        "7e5e66f7ff0981b6fc323d9b7549506472e71c99",  # pragma: allowlist secret - public Git blob
+        "ac6a9b28dd7d2aee39ebca4e3c367c7b6417bd24",  # pragma: allowlist secret - Git blob
+    ),
+}
+_AM_IOS_PATHS = frozenset(
+    {
+        *_AM_IOS_BLOBS,
+        ".secrets.baseline",
+        "scripts/ci/check_docker_runtime_dependency_surface.py",
+        "scripts/AGENTS.md",
+        "tests/test_docker_runtime_dependency_surface.py",
+    }
+)
+
+
+def _am_ios_controller_delta(
+    read: Callable[[str], Any], base: str, controller: str, callers: str, pr: dict[str, Any]
+) -> None:
+    """Require the exact controller repair before any 27.3 product change."""
+    from scripts.ci.prometheus_source_image import require
+
+    require(
+        _AM_IOS_BASE is not None
+        and base == _AM_IOS_BASE
+        and pr["head"]["ref"] == _AM_IOS_BRANCH
+        and type(pr["number"]) is int
+        and pr["number"] > 2549,
+        "publisher_am_ios_identity",
+    )
+    _pinned_publisher_delta(
+        read,
+        base,
+        controller,
+        callers,
+        paths=_AM_IOS_PATHS,
+        pins=_AM_IOS_BLOBS,
+        source=b"afec09cf3c6d7e2afc4cddba5faffdda120a6a5d",  # pragma: allowlist secret - public controller
+        scope="publisher_am_ios",
+    )
+
+
 def _dep_source_controller_delta(
     read: Callable[[str], Any], base: str, controller: str, callers: str, pr: dict[str, Any]
 ) -> None:
@@ -3668,38 +3732,68 @@ def _dep_source_controller_delta(
         and pr["number"] > 2535,
         "publisher_dep_source_identity",
     )
-    delta = _publisher_tree_delta(read, base, controller, _DEP_SOURCE_PATHS)
-    require(set(delta) == _DEP_SOURCE_PATHS, "publisher_dep_source_inventory")
+    _pinned_publisher_delta(
+        read,
+        base,
+        controller,
+        callers,
+        paths=_DEP_SOURCE_PATHS,
+        pins=_DEP_SOURCE_BLOBS,
+        source=b"37ddf402e0c76680462f3d698aa97a215dc10668",  # pragma: allowlist secret - public controller
+        scope="publisher_dep_source",
+    )
+
+
+def _pinned_publisher_delta(
+    read: Callable[[str], Any],
+    base: str,
+    controller: str,
+    callers: str,
+    *,
+    paths: frozenset[str],
+    pins: dict[str, tuple[str, str]],
+    source: bytes,
+    scope: str,
+) -> None:
+    """Compare both complete deltas against the selected repair's fixed inventory."""
+    from scripts.ci.prometheus_source_image import require
+
+    delta = _publisher_tree_delta(read, base, controller, paths)
+    require(set(delta) == paths, f"{scope}_inventory")
     for path, (old, new) in delta.items():
         mode = (
             "100755" if path in ("scripts/deploy.sh", "scripts/deploy_production.sh") else "100644"
         )
         if old is None or new is None or old[0] != mode or new[0] != mode:
-            raise ValueError("publisher_dep_source_regular_file")
-        if path in _DEP_SOURCE_BLOBS:
-            require((old[1], new[1]) == _DEP_SOURCE_BLOBS[path], "publisher_dep_source_blob")
+            raise ValueError(f"{scope}_regular_file")
+        if path in pins:
+            require((old[1], new[1]) == pins[path], f"{scope}_blob")
         elif path == ".secrets.baseline":
             projections = tuple(
                 hashlib.sha256(_publisher_baseline_projection(read, entry[1])).hexdigest()
                 for entry in (old, new)
             )
-            require(projections == _DEP_SOURCE_BASELINES, "publisher_dep_source_baseline")
+            if scope == "publisher_am_ios":
+                require(projections[0] == projections[1], "publisher_am_ios_baseline")
+            else:
+                require(projections == _DEP_SOURCE_BASELINES, "publisher_dep_source_baseline")
     wired = _publisher_tree_delta(read, controller, callers, _DEP_SOURCE_CALLERS)
     require(
         _prometheus_repair_parent(read, callers) == controller
         and set(wired) == _DEP_SOURCE_CALLERS,
-        "publisher_dep_source_caller_delta",
+        f"{scope}_caller_delta",
     )
-    incumbent = b"  ALERTMANAGER_CONTROLLER_SOURCE: '37ddf402e0c76680462f3d698aa97a215dc10668'"  # pragma: allowlist secret - public controller
+    incumbent = b"  ALERTMANAGER_CONTROLLER_SOURCE: '" + source + b"'"
     replacement = b"  ALERTMANAGER_CONTROLLER_SOURCE: '" + controller.encode("ascii") + b"'"
     for old, new in wired.values():
         if old is None or new is None or old[0] != "100644" or new[0] != "100644":
-            raise ValueError("publisher_dep_source_regular_caller")
+            raise ValueError(f"{scope}_regular_caller")
         before = _publisher_git_blob(read, old[1])
         require(
             before.count(incumbent) == 1
+            and re.findall(_PUBLISHER_CONTROLLER_PIN, before, re.M) == [source]
             and before.replace(incumbent, replacement, 1) == _publisher_git_blob(read, new[1]),
-            "publisher_dep_source_caller_pin",
+            f"{scope}_caller_pin",
         )
 
 
@@ -3768,6 +3862,9 @@ def _publisher_repair_material(
     prefix = "/repos/" + CADDY_REPOSITORY
     proof = SimpleNamespace(json=lambda path: read(path.removeprefix(prefix)))
     require_native_ancestor(cast(GitHubRead, proof), base, controller)
+    if pr["head"]["ref"] == _AM_IOS_BRANCH:
+        _am_ios_controller_delta(read, base, controller, callers, pr)
+        return
     if pr["head"]["ref"] == _DEP_SOURCE_BRANCH:
         _dep_source_controller_delta(read, base, controller, callers, pr)
         return
@@ -3844,10 +3941,12 @@ def require_dispatched_publisher_repair_paths(
     from scripts.ci.prometheus_source_image import require
 
     # The local path inventory is evidence to check, never the selector of its own rule.
-    if grant.get("base") == _DEP_SOURCE_BASE:
+    ios_base = _AM_IOS_BASE is not None and grant.get("base") == _AM_IOS_BASE
+    if ios_base or grant.get("base") == _DEP_SOURCE_BASE:
+        scope = "publisher_am_ios" if ios_base else "publisher_dep_source"
         require(
             type(number) is int and number > 0 and grant.get("pr") == str(number),
-            "publisher_dep_source_reader_identity",
+            f"{scope}_reader_identity",
         )
         pr = read(f"/pulls/{number}")
         require(
@@ -3857,17 +3956,23 @@ def require_dispatched_publisher_repair_paths(
             and type(pr.get("head")) is dict
             and type(pr["head"].get("ref")) is str
             and bool(pr["head"]["ref"]),
-            "publisher_dep_source_reader_identity",
+            f"{scope}_reader_identity",
         )
-        if pr["head"]["ref"] == _DEP_SOURCE_BRANCH:
+        if pr["head"]["ref"] in (_AM_IOS_BRANCH, _DEP_SOURCE_BRANCH):
             b, k, w = grant["base"], grant["controller"], grant["callers"]
             require(
                 publisher_repair_head(read, pr, historical=historical) == (b, k, w),
-                "publisher_dep_source_reader_identity",
+                f"{scope}_reader_identity",
             )
-            _dep_source_controller_delta(read, b, k, w, pr)
-            paths = _DEP_SOURCE_PATHS | _DEP_SOURCE_CALLERS if historical else _DEP_SOURCE_PATHS
-            require(changed == paths, "publisher_dep_source_reader_delta")
+            if pr["head"]["ref"] == _AM_IOS_BRANCH:
+                _am_ios_controller_delta(read, b, k, w, pr)
+                paths = _AM_IOS_PATHS
+            else:
+                _dep_source_controller_delta(read, b, k, w, pr)
+                paths = _DEP_SOURCE_PATHS
+            if historical:
+                paths = paths | _DEP_SOURCE_CALLERS
+            require(changed == paths, f"{scope}_reader_delta")
             return
     elif grant.get("base") == _AM_HISTORY_BASE or (
         _AM_HISTORY_VERIFIER in changed and grant.get("base") != _OPS_REPAIR_BASE
@@ -7390,6 +7495,7 @@ def _caddy_frontend_pr(
         _PROM_REPAIR_BRANCH,
         _OPS_REPAIR_BRANCH,
         _AM_HISTORY_BRANCH,
+        _AM_IOS_BRANCH,
         _DEP_SOURCE_BRANCH,
         _POSTGRES_RECEIVER_BRANCH,
     }:
