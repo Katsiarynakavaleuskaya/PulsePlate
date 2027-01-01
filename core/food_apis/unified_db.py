@@ -539,7 +539,7 @@ def _nutrition_replays(item: UnifiedFoodItem) -> bool:
         record_id=item.source_id,
     )
     replayed = merge_wire_nutrition_sources(primary_inputs=inputs, secondary_inputs=[])
-    return (
+    return bool(
         replayed.nutrients == item.nutrients_per_100g
         and replayed.provenance == item.nutrition_provenance
         and replayed.nutrient_confidence == item.nutrition_nutrient_confidence
