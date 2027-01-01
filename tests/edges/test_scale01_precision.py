@@ -470,10 +470,13 @@ with (
         assert denied.json()["detail"] == "API key required for PRO tier access"
         headers["X-API-Key"] = TEST_KEY_PRO
         codes = []
-        for path in (first, second, first, second):
+        for position, path in enumerate((first, second, first, second)):
             response = client.post(path, json=payload, headers=headers)
             assert response.headers["content-type"].startswith("application/json")
             codes.append(response.status_code)
+            if response.status_code == 200:
+                assert response.headers["X-RateLimit-Limit"] == "2"
+                assert response.headers["X-RateLimit-Remaining"] == str(1 - position)
             if response.status_code == 429:
                 error = response.json()
                 assert set(error) == {"detail"} and isinstance(error["detail"], str)
@@ -485,6 +488,7 @@ print(json.dumps(results))
         "PATH": os.environ["PATH"],
         "TESTING": "true",
         "RATE_LIMITING_IN_TESTS": "true",
+        "RATELIMIT_HEADERS_ENABLED": "true",
         "TRUSTED_PROXIES": "testclient",
         "APP_ENV": "test",
         "ENVIRONMENT": "test",

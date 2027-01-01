@@ -17,7 +17,7 @@ import logging
 from datetime import date as Date
 from typing import Any, Dict, List, Literal, Optional, TypeAlias, Union, cast
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, status
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field
@@ -188,7 +188,7 @@ def _missing_profile_detail(field: str) -> str:
 )
 @limit_if_available(RATE_LIMIT_WEEKLY_PLAN, shared_scope=WEEKLY_PLAN_SCOPE)
 async def _weekly_plan_route(
-    request: Request, req: ProWeekPlanRequest
+    request: Request, response: Response, req: ProWeekPlanRequest
 ) -> Union[ProWeekPlanResponse, JSONResponse]:
     return await generate_week_plan(req)
 
