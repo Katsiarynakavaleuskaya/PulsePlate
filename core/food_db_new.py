@@ -117,7 +117,8 @@ class FoodDB:
 
     def get_translated_food_name(self, name: str, lang: Language) -> str:
         """Get translated food name for the specified language."""
-        return translate_food(lang, name)
+        translated_name: str = translate_food(lang, name)
+        return translated_name
 
     def pick_booster_for(self, micro: str, diet_flags: List[str]) -> Optional[str]:
         """RU: Выбрать продукт-донор для микро с учетом флагов диеты.
