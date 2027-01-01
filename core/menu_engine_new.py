@@ -11,7 +11,7 @@ for nutrient deficiencies.
 
 from __future__ import annotations
 
-from dataclasses import asdict, dataclass
+from dataclasses import dataclass
 from fractions import Fraction
 import math
 import warnings
@@ -19,7 +19,7 @@ from typing import Any, Dict, List, NotRequired, TypedDict
 
 from .food_db_new import MICRO_KEYS, FoodDB, as_number, display_quantity, quantity
 from .meal_i18n import Language, translate_tip
-from .recipe_db_new import Portion, RecipeDB
+from .recipe_db_new import Portion, RecipeDB, WeekNutrition
 
 
 @dataclass
@@ -120,18 +120,26 @@ class CalculatedDay:
     def public_plan(self) -> DayPlan:
         out_meals = []
         for portion in self.meals:
-            item = asdict(portion.meal())
+            meal = portion.meal()
+            item: dict[str, object] = {
+                "title": meal.title,
+                "title_translated": meal.title_translated,
+                "grams": meal.grams,
+                "kcal": meal.kcal,
+                "macros": meal.macros,
+                "micros": meal.micros,
+            }
             if portion.price_est is not None:
                 item["price_est"] = portion.price_est
             out_meals.append(item)
         return DayPlan(
             meals=out_meals,
             kcal=round(self.kcal),
-            macros={key: round(as_number(value), 1) for key, value in self.macros.items()},
+            macros={key: as_number(value, 1) for key, value in self.macros.items()},
             micros={key: display_quantity(value) for key, value in self.micros.items()},
-            coverage={key: round(as_number(value), 1) for key, value in self.coverage.items()},
+            coverage={key: as_number(value, 1) for key, value in self.coverage.items()},
             tips=list(self.tips),
-            total_cost=round(as_number(self.cost), 2),
+            total_cost=as_number(self.cost, 2),
         )
 
 
@@ -176,6 +184,8 @@ def calculate_day(
     lang: Language,
     fooddb: FoodDB,
     recipedb: RecipeDB,
+    *,
+    week: WeekNutrition | None = None,
 ) -> CalculatedDay:
     """Accumulate exact contributions, then independently project the public day."""
     micro_targets = _normalize_micro_targets(targets.get("micro", {}))
@@ -207,7 +217,9 @@ def calculate_day(
         if recipe is None:
             continue
         kcal_goal = goal * share / 100
-        if hasattr(recipedb, "scale_portion"):
+        if week is not None and type(recipedb) is RecipeDB:
+            portion = recipedb.scale_portion(recipe, kcal_goal, lang, week=week)
+        elif hasattr(recipedb, "scale_portion"):
             portion = recipedb.scale_portion(recipe, kcal_goal, lang)
         else:
             # Older providers expose only a Meal. Keep supplied values and optional estimates.

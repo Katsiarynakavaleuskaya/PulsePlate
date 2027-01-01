@@ -2,24 +2,33 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import math
+import os
 import random
+import subprocess
+import sys
 from dataclasses import replace
 from decimal import Decimal
 from fractions import Fraction
 from pathlib import Path
-from typing import cast
+from types import ModuleType
+from typing import NoReturn, cast
 
 import pytest
+from fastapi import Request, Response
 from fastapi.testclient import TestClient
+from slowapi import Limiter
+from slowapi.errors import RateLimitExceeded
 
 from app.routers import premium_week, pro
+from app.security import rate_limit
 from core import recipe_db_new
 from core.food_db_new import MICRO_KEYS, FoodDB
 from core.meal_i18n import Language
 from core.menu_engine_new import PlateDayTargets, build_plate_day, calculate_day
-from core.recipe_db_new import Portion, Recipe, RecipeDB
+from core.recipe_db_new import Portion, Recipe, RecipeDB, WeekNutrition
 from core.weekly_plan_new import build_week
 
 
@@ -72,7 +81,7 @@ def test_scaling_is_proportional_from_original(
             assert portion.grams == {"base": goal / 2, "trace": expected}
             meal = recipes.scale_recipe_to_kcal(recipe, goal)
             assert meal.kcal == goal
-            shown = float(expected) if expected < 1 else round(float(expected), 1)
+            shown = float(expected) if expected < 1 else float(round(expected, 1))
             assert meal.grams == {"base": goal / 2, "trace": shown}
             assert recipe.ingredients == {"base": 100.0, "trace": amount}
 
@@ -246,6 +255,32 @@ def test_weekly_responses_keep_small_numbers(
         assert response.status_code == 200, response.text
         assert response.headers["content-type"].startswith("application/json")
         week = response.json()
+        assert set(week) == {
+            "daily_menus",
+            "weekly_coverage",
+            "shopping_list",
+            "total_cost",
+            "adherence_score",
+            "next_best_action",
+        }
+        assert set(week["daily_menus"][0]) == {
+            "meals",
+            "kcal",
+            "macros",
+            "micros",
+            "coverage",
+            "tips",
+            "total_cost",
+        }
+        assert set(week["daily_menus"][0]["meals"][0]) == {
+            "title",
+            "title_translated",
+            "grams",
+            "kcal",
+            "macros",
+            "micros",
+            "price_est",
+        }
         assert week["shopping_list"]["trace"] == basket
         for day in week["daily_menus"]:
             assert day["micros"]["B12_ug"] == daily
@@ -327,9 +362,15 @@ def test_week_aggregates_meal_estimates_before_rounding(
 ) -> None:
     class PricedRecipes(RecipeDB):
         def scale_portion(
-            self, recipe: Recipe, kcal_goal: int | Fraction, lang: Language
+            self,
+            recipe: Recipe,
+            kcal_goal: int | Fraction,
+            lang: Language,
+            *,
+            week: WeekNutrition | None = None,
         ) -> Portion:
-            return replace(super().scale_portion(recipe, kcal_goal, lang), price_est=0.001)
+            portion = super().scale_portion(recipe, kcal_goal, lang, week=week)
+            return replace(portion, price_est=0.001)
 
     foods, _ = sources
     recipes = PricedRecipes(str(tmp_path / "recipes.csv"), foods)
@@ -337,3 +378,254 @@ def test_week_aggregates_meal_estimates_before_rounding(
     assert [day["total_cost"] for day in week["daily_menus"]] == [0.0] * 7
     assert week["total_cost"] == 0.03
     assert week["daily_menus"][0]["meals"][0]["price_est"] == 0.001
+
+
+@pytest.mark.parametrize(
+    ("extra", "expected"),
+    [(0.09999999999999999, 1.0), (0.1, 2.0), (0.10000000000000002, 2.0)],
+)
+def test_basket_rounds_exact_sum_before_converting_to_float(
+    sources: tuple[FoodDB, RecipeDB], extra: float, expected: float
+) -> None:
+    foods, _ = sources
+    meals = [{"grams": {"base": 1.4}}, {"grams": {"base": extra}}]
+    basket = foods.aggregate_shopping([{"meals": meals}])
+    assert basket[0]["grams"] == expected
+
+
+@pytest.mark.parametrize(
+    ("price", "expected"),
+    [(2.6749999999999994, 2.67), (2.675, 2.68), (2.6750000000000003, 2.68), (2.685, 2.68)],
+)
+def test_price_rounds_exact_cents_half_even(
+    sources: tuple[FoodDB, RecipeDB], price: float, expected: float
+) -> None:
+    foods, _ = sources
+    foods.items["base"].price = price
+    basket = foods.aggregate_shopping([{"meals": [{"grams": {"base": 100}}]}])
+    assert basket[0]["price_est"] == expected
+
+
+@pytest.mark.parametrize(
+    ("key", "threshold"),
+    [("fiber_g", 5), ("fat_g", 5), ("fat_g", 15), ("protein_g", 20), ("carbs_g", 30)],
+)
+@pytest.mark.parametrize("offset", [-1, 0, 1])
+def test_macro_boundary_is_preserved_even_when_the_label_matches(
+    sources: tuple[FoodDB, RecipeDB], key: str, threshold: int, offset: int
+) -> None:
+    foods, recipes = sources
+    exact = Decimal(threshold) + Decimal(offset) / 1000
+    # Balance one other macro to keep this synthetic portion at exactly 400 kcal.
+    protein = exact if key == "protein_g" else Decimal(20)
+    fat = exact if key == "fat_g" else Decimal(4)
+    carbs = (400 - protein * 4 - fat * 9) / 4
+    if key == "carbs_g":
+        carbs = exact
+        protein = (400 - carbs * 4 - fat * 9) / 4
+    foods.items["base"] = replace(
+        foods.items["base"],
+        protein_g=float(protein),
+        fat_g=float(fat),
+        carbs_g=float(carbs),
+        fiber_g=float(exact) if key == "fiber_g" else 3.0,
+    )
+    day = calculate_day(_targets(1600), [], "en", foods, recipes)
+    contribution = day.meals[0].macros[key]
+    assert contribution == exact
+    assert (contribution < threshold) == (offset < 0)
+    assert (contribution > threshold) == (offset > 0)
+    assert day.public_plan().meals[0]["macros"][key] == threshold
+
+
+def test_weekly_aliases_share_the_client_budget_before_generation(tmp_path: Path) -> None:
+    """Bind a short budget before router imports in an isolated, rate-enabled app."""
+    script = """
+import json
+from unittest.mock import patch
+from app.security import rate_limit
+
+assert rate_limit.RATE_LIMIT_WEEKLY_PLAN == "10/minute"
+rate_limit.RATE_LIMIT_WEEKLY_PLAN = "2/minute"
+from app.main import app
+from app.middleware.api_tiers import TEST_KEY_PRO
+from app.routers import premium_week, pro
+from tests._client import open_test_client
+
+canonical = "/api/v1/pro/meal/weekly"
+alias = "/api/v1/premium/plan/week-flexible"
+payload = {"targets": {"kcal": 800, "macros": {"protein_g": 80}, "micro": {"Fe_mg": 1}}}
+results = []
+with (
+    open_test_client(app) as client,
+    patch.object(pro, "build_week", wraps=pro.build_week) as current,
+    patch.object(premium_week, "build_week", wraps=premium_week.build_week) as compatibility,
+):
+    assert app.state.limiter.enabled
+    for index, (first, second) in enumerate(((canonical, alias), (alias, canonical)), start=1):
+        headers = {"X-Forwarded-For": f"192.0.2.{index}"}
+        denied = client.post(first, json=payload, headers=headers)
+        assert denied.status_code == 401
+        assert denied.headers["content-type"].startswith("application/json")
+        assert denied.json()["detail"] == "API key required for PRO tier access"
+        headers["X-API-Key"] = TEST_KEY_PRO
+        codes = []
+        for path in (first, second, first, second):
+            response = client.post(path, json=payload, headers=headers)
+            assert response.headers["content-type"].startswith("application/json")
+            codes.append(response.status_code)
+            if response.status_code == 429:
+                error = response.json()
+                assert set(error) == {"detail"} and isinstance(error["detail"], str)
+                assert error["detail"]
+        results.append([codes, current.call_count, compatibility.call_count])
+print(json.dumps(results))
+"""
+    env = {
+        "PATH": os.environ["PATH"],
+        "TESTING": "true",
+        "RATE_LIMITING_IN_TESTS": "true",
+        "TRUSTED_PROXIES": "testclient",
+        "APP_ENV": "test",
+        "ENVIRONMENT": "test",
+        "SERVER_SALT": "Aa1!" * 16,
+        "DATABASE_URL": f"sqlite:///{tmp_path / 'weekly.db'}",
+    }
+    result = subprocess.run(
+        [sys.executable, "-c", script],
+        env=env,
+        cwd=Path(__file__).resolve().parents[1],
+        capture_output=True,
+        text=True,
+        check=True,
+        timeout=90,
+    )
+    assert json.loads(result.stdout.strip().splitlines()[-1]) == [
+        [[200, 200, 429, 429], 1, 1],
+        [[200, 200, 429, 429], 2, 2],
+    ]
+
+
+def test_weekly_quota_openapi(client: TestClient) -> None:
+    response = client.get("/openapi.json")
+    assert response.status_code == 200
+    assert response.headers["content-type"].startswith("application/json")
+    schema = response.json()
+    paths = schema["paths"]
+    operation = paths["/api/v1/pro/meal/weekly"]["post"]
+    assert operation["operationId"] == "generate_week_plan_api_v1_pro_meal_weekly_post"
+    assert "/api/v1/premium/plan/week-flexible" not in paths
+    limit = operation["responses"]["429"]["content"]["application/json"]["schema"]
+    assert limit == {"$ref": "#/components/schemas/RateLimitErrorResponse"}
+    assert schema["components"]["schemas"]["RateLimitErrorResponse"]["required"] == ["detail"]
+
+
+def test_weekly_limit_decorator_uses_one_storage_scope(monkeypatch: pytest.MonkeyPatch) -> None:
+    limiter = Limiter(key_func=rate_limit.rate_limit_client_key, storage_uri="memory://")
+    monkeypatch.setattr(rate_limit, "limiter", limiter)
+    shared = rate_limit.limit_if_available("2/minute", shared_scope=rate_limit.WEEKLY_PLAN_SCOPE)
+
+    @shared
+    def canonical(request: Request) -> Response:
+        return Response(status_code=200)
+
+    @shared
+    def bridge(request: Request) -> Response:
+        return Response(status_code=200)
+
+    def request_for(path: str) -> Request:
+        return Request(
+            {
+                "type": "http",
+                "method": "POST",
+                "path": path,
+                "client": ("192.0.2.1", 1234),
+                "headers": [],
+            }
+        )
+
+    assert canonical(request_for("/canonical")).status_code == 200
+    assert bridge(request_for("/bridge")).status_code == 200
+    with pytest.raises(RateLimitExceeded):
+        canonical(request_for("/canonical"))
+
+
+def test_week_rechecks_mutable_inputs_and_keeps_outputs_independent(
+    sources: tuple[FoodDB, RecipeDB], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    foods, recipes = sources
+    base = foods.items["base"]
+    choose = recipes.pick_base_recipe
+    count = 0
+
+    def pick(flags: list[str], index: int) -> Recipe | None:
+        nonlocal count
+        count += 1
+        if count == 5:
+            base.micros["B12_ug"] = 0.02
+        if count == 9:
+            base.per_g = 50.0
+        if count == 13:
+            recipes.recipes[0].ingredients["trace"] = 0.08
+        return choose(flags, index)
+
+    monkeypatch.setattr(recipes, "pick_base_recipe", pick)
+    days = build_week(_targets(), [], "en", foods, recipes)["daily_menus"]
+    assert days[0]["micros"]["B12_ug"] == 0.124
+    assert days[1]["micros"]["B12_ug"] == 0.08
+    assert days[2]["meals"][0]["grams"] == {"base": 50.0, "trace": 0.016}
+    assert days[3]["meals"][0]["grams"] == {"base": 50.0, "trace": 0.04}
+    days[3]["meals"][0]["grams"]["base"] = 0.0
+    assert days[4]["meals"][0]["grams"]["base"] == 50.0
+
+
+def test_cached_number_one_cannot_authorize_a_boolean(
+    sources: tuple[FoodDB, RecipeDB], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    foods, recipes = sources
+    foods.items["base"].micros["Fe_mg"] = 1
+    choose = recipes.pick_base_recipe
+
+    def pick(flags: list[str], index: int) -> Recipe | None:
+        if index == 1:
+            foods.items["base"].micros["Fe_mg"] = True
+        return choose(flags, index)
+
+    monkeypatch.setattr(recipes, "pick_base_recipe", pick)
+    with pytest.raises(ValueError, match="nonnegative quantity"):
+        build_week(_targets(), [], "en", foods, recipes)
+
+
+@pytest.mark.parametrize(
+    ("router", "route"),
+    [(pro, "/api/v1/pro/meal/weekly"), (premium_week, "/api/v1/premium/plan/week-flexible")],
+)
+def test_weekly_planner_runs_off_loop_and_preserves_generation_error(
+    client: TestClient,
+    pro_headers: dict[str, str],
+    monkeypatch: pytest.MonkeyPatch,
+    router: ModuleType,
+    route: str,
+) -> None:
+    observed_event_loops: list[bool] = []
+
+    def fail_generation(**kwargs: object) -> NoReturn:
+        try:
+            asyncio.get_running_loop()
+        except RuntimeError:
+            observed_event_loops.append(False)
+        else:
+            observed_event_loops.append(True)
+        raise ValueError("synthetic planner failure")
+
+    monkeypatch.setattr(router, "build_week", fail_generation)
+    response = client.post(route, json={"targets": _targets()}, headers=pro_headers)
+    assert observed_event_loops == [False]
+    assert response.status_code == 500
+    assert response.headers["content-type"].startswith("application/json")
+    error = response.json()
+    assert error["status"] == "error"
+    assert error["code"] == "weekly_generation_failed"
+    assert error["stage"] == "generation"
+    assert error["detail"] == error["message"] == "Failed to generate plan"
+    assert "synthetic planner failure" not in response.text

@@ -14,6 +14,7 @@ import csv
 import random
 from dataclasses import dataclass
 from fractions import Fraction
+from functools import lru_cache
 from typing import Dict, List, Optional, Sequence, TypedDict
 
 from .food_db_new import MICRO_KEYS, FoodDB, as_number, csv_number, display_quantity, quantity
@@ -24,6 +25,15 @@ class NutritionData(TypedDict):
     kcal: Fraction
     macros: Dict[str, Fraction]
     micros: Dict[str, Fraction]
+
+
+class WeekNutrition:
+    """Keep validated numeric conversions and base compositions within one week."""
+
+    def __init__(self) -> None:
+        # Separate type keys prevent True from reusing the entry for 1.
+        self.exact = lru_cache(maxsize=256, typed=True)(quantity)
+        self.bases: dict[tuple[tuple[Fraction, ...], ...], NutritionData] = {}
 
 
 @dataclass
@@ -62,7 +72,7 @@ class Portion:
             title_translated=self.title_translated,
             grams={key: display_quantity(value) for key, value in self.grams.items()},
             kcal=round(self.kcal),
-            macros={key: round(as_number(value), 1) for key, value in self.macros.items()},
+            macros={key: as_number(value, 1) for key, value in self.macros.items()},
             micros={key: display_quantity(value) for key, value in self.micros.items()},
         )
 
@@ -112,23 +122,47 @@ class RecipeDB:
             return False
         return True
 
-    def _nutrition_for(self, grams_map: Dict[str, float]) -> NutritionData:
-        macros = dict.fromkeys(("protein_g", "fat_g", "carbs_g", "fiber_g"), Fraction())
-        micros = dict.fromkeys(MICRO_KEYS, Fraction())
+    def _nutrition_for(
+        self, grams_map: Dict[str, float], week: WeekNutrition | None = None
+    ) -> NutritionData:
+        exact = week.exact if week is not None else quantity
+        # Capture every numeric input on each selection, including repeated ingredients.
+        rows = []
         for name, grams in grams_map.items():
             food = self.fooddb.get_food(name)
-            reference = quantity(food.per_g)
+            reference = exact(food.per_g)
             if not reference:
                 raise ValueError("Food reference mass must be positive")
-            ratio = quantity(grams) / reference
-            macros["protein_g"] += quantity(food.protein_g) * ratio
-            macros["fat_g"] += quantity(food.fat_g) * ratio
-            macros["carbs_g"] += quantity(food.carbs_g) * ratio
-            macros["fiber_g"] += quantity(food.fiber_g) * ratio
-            for key in MICRO_KEYS:
-                micros[key] += quantity(food.micros.get(key, 0.0)) * ratio
+            rows.append(
+                (
+                    exact(grams),
+                    reference,
+                    exact(food.protein_g),
+                    exact(food.fat_g),
+                    exact(food.carbs_g),
+                    exact(food.fiber_g),
+                    *(exact(food.micros.get(key, 0.0)) for key in MICRO_KEYS),
+                )
+            )
+        snapshot = tuple(rows)
+        if week is not None and snapshot in week.bases:
+            return week.bases[snapshot]
+        macros = dict.fromkeys(("protein_g", "fat_g", "carbs_g", "fiber_g"), Fraction())
+        micros = dict.fromkeys(MICRO_KEYS, Fraction())
+        for amount, per_g, protein, fat, carbs, fiber, *values in snapshot:
+            ratio = amount / per_g
+            macros["protein_g"] += protein * ratio
+            macros["fat_g"] += fat * ratio
+            macros["carbs_g"] += carbs * ratio
+            macros["fiber_g"] += fiber * ratio
+            for key, value in zip(MICRO_KEYS, values, strict=True):
+                micros[key] += value * ratio
         kcal = (macros["protein_g"] + macros["carbs_g"]) * 4 + macros["fat_g"] * 9
-        return {"kcal": kcal, "macros": macros, "micros": micros}
+        base: NutritionData = {"kcal": kcal, "macros": macros, "micros": micros}
+        if week is not None:
+            # At most four selections per day for seven days. Scaled maps are always fresh.
+            week.bases[snapshot] = base
+        return base
 
     def get_recipe_by_id(self, recipe_id: int | str) -> Optional[Recipe]:
         """Return a recipe by its identifier.
@@ -194,12 +228,19 @@ class RecipeDB:
         """Return the public meal for the same proportional calculation used by the day."""
         return self.scale_portion(recipe, kcal_goal, lang).meal()
 
-    def scale_portion(self, recipe: Recipe, kcal_goal: int | Fraction, lang: Language) -> Portion:
+    def scale_portion(
+        self,
+        recipe: Recipe,
+        kcal_goal: int | Fraction,
+        lang: Language,
+        *,
+        week: WeekNutrition | None = None,
+    ) -> Portion:
         """Scale all masses and linear nutrient contributions once from the original."""
         goal = quantity(kcal_goal)
         if not goal:
             raise ValueError("Energy goal must be positive")
-        base = self._nutrition_for(recipe.ingredients)
+        base = self._nutrition_for(recipe.ingredients, week)
         # Keep a zero-energy recipe unchanged. The day skips it as a main meal.
         alpha = goal / base["kcal"] if base["kcal"] else Fraction(1)
         return Portion(

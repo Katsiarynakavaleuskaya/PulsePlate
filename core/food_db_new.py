@@ -42,7 +42,11 @@ def quantity(value: float | Fraction) -> Fraction:
         or (isinstance(value, float) and not math.isfinite(value))
     ):
         raise ValueError("Expected a finite nonnegative quantity")
-    return value if isinstance(value, Fraction) else Fraction(str(value))
+    if isinstance(value, Fraction):
+        return value
+    if isinstance(value, int) or (value.is_integer() and value < 2**53):
+        return Fraction(int(value))
+    return Fraction(str(value))
 
 
 def csv_number(text: str) -> float:
@@ -59,21 +63,23 @@ def csv_number(text: str) -> float:
     return number
 
 
-def as_number(value: Fraction) -> float:
-    """Reject numeric overflow and loss of a positive value at the JSON boundary."""
+def as_number(value: Fraction, digits: int | None = None) -> float:
+    """Round exact ties to even before converting the presentation value to float."""
+    if not value:
+        return 0.0
+    presented = value if digits is None or value.denominator == 1 else round(value, digits)
     try:
-        number = float(value)
+        number = float(presented)
     except OverflowError as exc:
         raise ValueError("Quantity exceeds numeric range") from exc
-    if value and not number:
+    if not number and not float(value):
         raise ValueError("Quantity below numeric range")
     return number
 
 
 def display_quantity(value: Fraction, digits: int = 1) -> float:
     """Preserve trace amounts in their existing unit."""
-    number = as_number(value)
-    return number if value < 1 else round(number, digits)
+    return as_number(value, None if value < 1 else digits)
 
 
 @dataclass
@@ -163,7 +169,7 @@ class FoodDB:
             price = 0.0
             if name in self.items and self.items[name].price:
                 # RU: цена за 100 г → масштабируем
-                price = round(as_number(quantity(self.items[name].price) * grams / 100), 2)
+                price = as_number(quantity(self.items[name].price) * grams / 100, 2)
             # Add translated name to shopping list
             translated_name = self.get_translated_food_name(name, lang)
             out.append(

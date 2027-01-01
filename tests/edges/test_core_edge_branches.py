@@ -588,80 +588,43 @@ def test_menu_engine_new_booster_food_missing():
     assert isinstance(plan, DayPlan)
 
 
-def test_menu_engine_new_booster_per_g_invalid() -> None:
-    from core.food_db_new import MICRO_KEYS
+@pytest.mark.parametrize(
+    ("per_g", "accepted"),
+    [
+        pytest.param(100.0, True, id="positive"),
+        pytest.param(-1.0, False, id="negative"),
+        pytest.param("bad", False, id="non-numeric"),
+        pytest.param(0.0, False, id="zero"),
+    ],
+)
+def test_menu_engine_new_booster_reference_mass(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, per_g: float | str, accepted: bool
+) -> None:
+    from core.food_db_new import FoodDB
 
-    class _PerGInvalidFood:
-        def __init__(self) -> None:
-            self.per_g = "bad"
-            self.protein_g = None
-            self.fat_g = 1.0
-            self.carbs_g = "bad"
-            self.fiber_g = None
-            self.micros = {MICRO_KEYS[0]: "2.5"}
-
-    class _PerGInvalidFoodDB:
-        def pick_booster_for(self, mk: str, _diet_flags: list[str]) -> str | None:
-            return "donor" if mk == MICRO_KEYS[0] else None
-
-        def get_food(self, _name: str) -> _PerGInvalidFood:
-            return _PerGInvalidFood()
-
-        def get_translated_food_name(self, name: str, _lang: str) -> str:
-            return name
-
-    class _EmptyRecipeDB:
-        def pick_base_recipe(self, _diet_flags: list[str], _i: int) -> Any:
-            return None
-
-    targets = {"kcal": 2000, "micro": {MICRO_KEYS[0]: 100.0}}
-    plan: DayPlan = build_plate_day(  # pyright: ignore[reportArgumentType]
-        targets=targets,
-        diet_flags=[],
-        lang="en",
-        fooddb=_PerGInvalidFoodDB(),
-        recipedb=_EmptyRecipeDB(),
+    # Banana is the only donor and supplies exactly 100 kcal per 100 g.
+    food_path = tmp_path / "foods.csv"
+    food_path.write_text(
+        "name,group,per_g,protein_g,fat_g,carbs_g,fiber_g,Fe_mg,Ca_mg,VitD_IU,B12_ug,"
+        "Folate_ug,Iodine_ug,K_mg,Mg_mg,flags,price\n"
+        "banana,fruit,100,5,4,11,2,1,2,0,0,3,0,50,4,VEG,1\n",
+        encoding="utf-8",
     )
-    assert plan.meals == []
-    assert plan.tips == []
-
-
-def test_menu_engine_new_booster_per_g_negative() -> None:
-    from core.food_db_new import MICRO_KEYS
-
-    class _PerGNegativeFood:
-        def __init__(self) -> None:
-            self.per_g = -1.0
-            self.protein_g = 1.0
-            self.fat_g = None
-            self.carbs_g = 1.0
-            self.fiber_g = 1.0
-            self.micros = {k: 0.0 for k in MICRO_KEYS}
-
-    class _PerGNegativeFoodDB:
-        def pick_booster_for(self, mk: str, _diet_flags: list[str]) -> str | None:
-            return "donor" if mk == MICRO_KEYS[0] else None
-
-        def get_food(self, _name: str) -> _PerGNegativeFood:
-            return _PerGNegativeFood()
-
-        def get_translated_food_name(self, name: str, _lang: str) -> str:
-            return name
-
-    class _EmptyRecipeDB:
-        def pick_base_recipe(self, _diet_flags: list[str], _i: int) -> Any:
-            return None
-
-    targets = {"kcal": 2000, "micro": {MICRO_KEYS[0]: 100.0}}
-    plan: DayPlan = build_plate_day(  # pyright: ignore[reportArgumentType]
-        targets=targets,
-        diet_flags=[],
-        lang="en",
-        fooddb=_PerGNegativeFoodDB(),
-        recipedb=_EmptyRecipeDB(),
-    )
-    assert plan.meals == []
-    assert plan.tips == []
+    recipe_path = tmp_path / "recipes.csv"
+    recipe_path.write_text("name,meal,ingredients,tags\n", encoding="utf-8")
+    foods = FoodDB(str(food_path))
+    recipes = RecipeDBNew(str(recipe_path), foods)
+    monkeypatch.setattr(foods.items["banana"], "per_g", per_g)
+    plan = build_plate_day({"kcal": 2000, "micro": {"K_mg": 100.0}}, [], "en", foods, recipes)
+    if accepted:
+        assert len(plan.meals) == len(plan.tips) == 1
+        assert plan.meals[0]["grams"] == {"banana": 100.0}
+        assert plan.kcal == 100
+        assert plan.micros["K_mg"] == 50.0
+    else:
+        assert plan.meals == []
+        assert plan.tips == []
+        assert plan.kcal == plan.micros["K_mg"] == 0
 
 
 def test_menu_engine_new_coerces_string_kcal() -> None:
