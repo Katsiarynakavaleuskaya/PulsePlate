@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 import math
 from dataclasses import asdict, dataclass, fields, is_dataclass, replace
-from datetime import date, datetime
+from datetime import date, datetime, timezone
 from typing import cast, get_args, get_type_hints
 
 from pydantic import BaseModel
@@ -133,6 +133,16 @@ _MODELS = (
 )
 
 
+def _check_record_fields(record: object) -> None:
+    """Dataclass equality can overlook extras and fall back to class defaults."""
+    cls = type(record)
+    if not is_dataclass(cls):
+        raise ValueError("fields")
+    keys = vars(record).keys()
+    if any(type(key) is not str for key in keys) or keys != {field.name for field in fields(cls)}:
+        raise ValueError("fields")
+
+
 def _native(value: object, name: str = "") -> object:
     """Read original fields before serializers can drop extras or convert types."""
     if type(value) in _MODELS:
@@ -144,14 +154,21 @@ def _native(value: object, name: str = "") -> object:
         ):
             raise ValueError("fields")
         return {key: _native(child, key) for key, child in vars(model).items()}
-    if type(value) is DailyEstimate and is_dataclass(value):
-        if any(type(key) is not str for key in vars(value)) or vars(value).keys() != {
-            field.name for field in fields(value)
-        }:
-            raise ValueError("fields")
+    if type(value) is DailyEstimate:
+        _check_record_fields(value)
         return {key: _native(child, key) for key, child in vars(value).items()}
     if type(value) is tuple:
         return tuple(_native(child) for child in value)
+    if type(value) is datetime and value.tzinfo is not None:
+        # Read the supplied tzinfo once. Only its fixed offset is part of the
+        # ISO binding, and subsequent validators and encoders must not call it.
+        try:
+            offset = value.utcoffset()
+        except Exception as exc:
+            raise ValueError("date") from exc
+        if offset is None:
+            raise ValueError("date")
+        return value.replace(tzinfo=timezone(offset))
     if type(value) is float:
         shape = name in {"alpha", "beta", "complete_shape", "incomplete_shape"}
         if not math.isfinite(value) or not (value > 0 if shape else 0 <= value <= 1):
@@ -236,6 +253,16 @@ def _evidence(row: Observed, control: Expected) -> tuple[EvidenceV1, str | None]
         context_ref=query["context_ref"],
         time_scope=query["time_scope"],
     )
+    # Selection bounds and re-admits the full graph, then returns rebuilt
+    # records. Inspect the original non-slotted inventory, even outside the query.
+    snapshot = row.projection.snapshot
+    _check_record_fields(snapshot)
+    for entry in snapshot.assets:
+        _check_record_fields(entry)
+        _check_record_fields(entry.asset)
+    for records in (snapshot.links, snapshot.assertions, row.projection.assessments):
+        for record in records:
+            _check_record_fields(record)
     attachment = build_ocw_evidence_attachment(
         neighborhood, expected_invocation=control.invocation, observed=row.evidence
     )

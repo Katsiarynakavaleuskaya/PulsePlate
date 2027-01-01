@@ -6,7 +6,7 @@ import hashlib
 import json
 from copy import deepcopy
 from dataclasses import asdict, replace
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone, tzinfo
 from pathlib import Path
 from typing import NamedTuple, cast
 from unittest.mock import Mock
@@ -208,7 +208,12 @@ def _goal(name: str) -> CoachingGoalAuthoritySnapshotV1:
     )
 
 
-def _capture(name: str, monkeypatch: pytest.MonkeyPatch) -> MarkovCoachingOrchestrationResultV1:
+def _capture(
+    name: str,
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    goal: CoachingGoalAuthoritySnapshotV1 | None = None,
+) -> MarkovCoachingOrchestrationResultV1:
     """Supply the state in memory and exercise the existing adapter and planner."""
     adherence = AdherenceSnapshot()
     daily = None
@@ -237,7 +242,7 @@ def _capture(name: str, monkeypatch: pytest.MonkeyPatch) -> MarkovCoachingOrches
     state = UserCoachingStateV1(
         user_id=SUBJECT,
         assembled_at=STAMP,
-        goal=_goal(name),
+        goal=_goal(name) if goal is None else goal,
         adherence=adherence,
         daily_adherence=daily,
     )
@@ -451,8 +456,10 @@ def _sample(
     *,
     step: int = 1,
     changes: tuple[str, ...] = (),
+    goal: CoachingGoalAuthoritySnapshotV1 | None = None,
 ) -> Sample:
-    goal = _goal(name)
+    if goal is None:
+        goal = _goal(name)
     binding = ocw.Binding(
         scope=f"{MARKER}:scope",
         step=step,
@@ -463,7 +470,7 @@ def _sample(
         shadow_enabled=name != "A05-disabled",
         allowed_scenarios=() if name == "A05-empty" else None,
     )
-    captured = _capture(name, monkeypatch)
+    captured = _capture(name, monkeypatch, goal=goal)
     digest = fingerprint_payload(captured.model_dump(mode="json"))
     return Sample(
         ocw.Expected(binding, digest),
@@ -580,6 +587,42 @@ def test_replay_decisions(name: str, monkeypatch: pytest.MonkeyPatch) -> None:
         assert state.observation_count == 0
 
 
+@pytest.mark.parametrize("retired", ("withdrawn", "superseded"))
+@pytest.mark.parametrize("next_case", ("A03-active", "A05-empty"))
+def test_A04_goal_replacement(
+    retired: str, next_case: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    first = _sample(monkeypatch)
+    middle = _sample(monkeypatch, f"A04-{retired}", step=2, changes=PAUSE)
+    successor = CoachingGoalAuthoritySnapshotV1(
+        status="active",
+        source="user_confirmed",
+        data_status="confirmed",
+        goal_ref=f"{MARKER}:goal",
+        goal_version_ref=f"{MARKER}:v2",
+        supersedes_ref=f"{MARKER}:v1" if retired == "superseded" else None,
+    )
+    # When no scenarios are allowed the recommendation stays null across steps 2 and 3.
+    changes: tuple[str, ...] = (*PAUSE[:2], "goal_revision", *PAUSE[2:])
+    if next_case == "A05-empty":
+        changes = (
+            *PAUSE[:2],
+            "goal_revision",
+            *PAUSE[2:5],
+            *PAUSE[6:],
+            "planner_degraded",
+            "degrade_reasons",
+        )
+    last = _sample(monkeypatch, next_case, step=3, changes=changes, goal=successor)
+    values: dict[str, JsonValue] = {**last.reference.values, "goal_revision": 2}
+    last = last._replace(reference=replace(last.reference, values=values))
+    report = _clean(first, middle, last)
+    assert [event.state.goal_revision for event in report.transitions] == [1, 1, 2]
+    assert middle.observed.result.transition_plan is None
+    assert report.transitions[1].state.no_intervention_reason == f"goal_{retired}"
+    assert report.transitions[2].state.recommended_scenario == DECISIONS[next_case].scenario
+
+
 @pytest.mark.parametrize("lookup", LOOKUPS, ids=[item[2] for item in LOOKUPS])
 def test_A07_replay_lookup(lookup: tuple[str, str, str], monkeypatch: pytest.MonkeyPatch) -> None:
     _clean(_with_graph(_sample(monkeypatch), lookup=lookup, history=False))
@@ -655,6 +698,89 @@ def _reject(sample: Sample, code: str = "observation_invalid") -> None:
         _run(sample)
     assert error.value.args == (code,)
     assert error.value.__context__ is None
+
+
+@pytest.mark.parametrize(
+    "target",
+    ("snapshot", "asset_entry", "asset", "link", "unselected_assertion", "assessment"),
+)
+def test_A11_reject_original_graph_extras(target: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    case = _with_graph(_sample(monkeypatch))
+    _clean(case)
+    altered = deepcopy(case)
+    projection = altered.observed.projection
+    assert projection is not None
+    snapshot = projection.snapshot
+    records = {
+        "snapshot": snapshot,
+        "asset_entry": snapshot.assets[0],
+        "asset": snapshot.assets[0].asset,
+        "link": snapshot.links[0],
+        "unselected_assertion": next(a for a in snapshot.assertions if a.claim_ref == "C1"),
+        "assessment": projection.assessments[0],
+    }
+    object.__setattr__(records[target], MARKER, 0)
+    _reject(altered)
+    with pytest.raises(ValueError) as error:
+        _run(case, altered, baseline=(case.reference,))
+    assert error.value.args == ("observation_invalid",)
+    assert error.value.__context__ is None
+
+
+@pytest.mark.parametrize("flag", ("authority_granted", "answer_change_allowed"))
+@pytest.mark.parametrize("alias", (False, True), ids=("missing", "aliased"))
+def test_A11_graph_default_fields(flag: str, alias: bool, monkeypatch: pytest.MonkeyPatch) -> None:
+    class Alias(str):
+        pass
+
+    case = _with_graph(_sample(monkeypatch))
+    _clean(case)
+    projection = case.observed.projection
+    assert projection is not None
+    assessment = projection.assessments[0]
+    original = vars(assessment).pop(flag)
+    if alias:
+        vars(assessment)[Alias(flag)] = original
+    assert getattr(assessment, flag) is False
+    _reject(case)
+
+
+class _UnimplementedZone(tzinfo):
+    def dst(self, dt: datetime | None) -> timedelta | None:
+        return None
+
+    def tzname(self, dt: datetime | None) -> str | None:
+        return None
+
+    def utcoffset(self, dt: datetime | None) -> timedelta | None:
+        raise NotImplementedError
+
+
+class _BrokenZone(_UnimplementedZone):
+    def utcoffset(self, dt: datetime | None) -> timedelta:
+        raise RuntimeError(MARKER)
+
+
+class _MissingOffset(_UnimplementedZone):
+    def utcoffset(self, dt: datetime | None) -> None:
+        return None
+
+
+@pytest.mark.parametrize("field", ("assembled_at", "last_day_closed_at"))
+@pytest.mark.parametrize(
+    "zone",
+    (_UnimplementedZone(), _BrokenZone(), _MissingOffset()),
+    ids=("base", "marker", "missing"),
+)
+def test_A11_reject_invalid_timezone(
+    field: str, zone: tzinfo, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    case = _sample(monkeypatch)
+    _clean(case)
+    state = case.observed.result.coaching_state
+    target = state if field == "assembled_at" else state.recent_behavior
+    object.__setattr__(target, field, STAMP.replace(tzinfo=zone))
+    _reject(case)
 
 
 @pytest.mark.parametrize("mutation", BINDING_MUTATIONS)
