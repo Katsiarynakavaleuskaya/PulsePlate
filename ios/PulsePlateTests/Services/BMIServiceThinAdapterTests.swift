@@ -53,7 +53,9 @@ final class BMIServiceThinAdapterTests: XCTestCase {
             }
             """.data(using: .utf8)!
 
-            return try JSONDecoder().decode(Response.self, from: json)
+            let decoder = JSONDecoder()
+            decoder.keyDecodingStrategy = .convertFromSnakeCase
+            return try decoder.decode(Response.self, from: json)
         }
 
         func get<Response: Decodable>(
@@ -120,6 +122,7 @@ final class BMIServiceThinAdapterTests: XCTestCase {
         """.data(using: .utf8)!
 
         let decoder = JSONDecoder()
+        decoder.keyDecodingStrategy = .convertFromSnakeCase
         let response = try decoder.decode(BMICalculateResponseDTO.self, from: json)
 
         XCTAssertEqual(response.bmi, 24.69)
@@ -161,6 +164,7 @@ final class BMIServiceThinAdapterTests: XCTestCase {
         """.data(using: .utf8)!
 
         let decoder = JSONDecoder()
+        decoder.keyDecodingStrategy = .convertFromSnakeCase
         let response = try decoder.decode(BMICalculateResponseDTO.self, from: json)
 
         XCTAssertNil(response.category)

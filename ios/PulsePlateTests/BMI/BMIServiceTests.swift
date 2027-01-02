@@ -34,9 +34,8 @@ final class BMIServiceTests: XCTestCase {
                 throw APIError.api(statusCode: 500, message: "FakeAPIClient response not set")
             }
             let decoder = JSONDecoder()
-            // Use default keys: Response DTOs define explicit CodingKeys for snake_case fields.
-            // Setting `.convertFromSnakeCase` here would break those DTOs (e.g., "group_display").
-            decoder.keyDecodingStrategy = .useDefaultKeys
+            // Keep this service double aligned with the production HTTPClient strategy.
+            decoder.keyDecodingStrategy = .convertFromSnakeCase
             return try decoder.decode(Response.self, from: data)
         }
 
@@ -105,22 +104,22 @@ final class BMIServiceTests: XCTestCase {
     }
 
     func test_serviceWrapsTransportError() async throws {
-        let apiClient = FakeAPIClient()
-        apiClient.nextError = APIError.api(statusCode: 0, message: "Network offline")
-        let service = BMIService(apiClient: apiClient)
-
+        let (service, session, host) = try makeHTTPService(
+            data: Data(), transportError: .notConnectedToInternet
+        )
+        defer {
+            session.invalidateAndCancel()
+            BMIResponseURLProtocol.remove(host: host)
+        }
         let request = BMICalculateRequestDTO(weightKg: 70, heightCm: 175, age: 30)
-
         do {
             _ = try await service.calculateBMI(request: request)
-            XCTFail("Expected APIError.api(statusCode: 0, ...)")
+            XCTFail("Expected APIError.transport")
         } catch let error as APIError {
-            if case .api(let statusCode, let message) = error {
-                XCTAssertEqual(statusCode, 0)
-                XCTAssertFalse(message.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                return
+            guard case .transport(let message) = error else {
+                return XCTFail("Expected transport error, got: \(error)")
             }
-            XCTFail("Expected transport error, got: \(error)")
+            XCTAssertTrue(message.contains("\(URLError.notConnectedToInternet.rawValue)"))
         }
     }
 
@@ -141,6 +140,180 @@ final class BMIServiceTests: XCTestCase {
             default:
                 XCTFail("Expected encoding error, got: \(error)")
             }
+        }
+    }
+
+    func test_actualHTTPClientDecodesCompleteGraphAndPreservesRequest() async throws {
+        let (service, session, host) = try makeHTTPService(data: BMIDecoderRegressionPayload.data())
+        defer {
+            session.invalidateAndCancel()
+            BMIResponseURLProtocol.remove(host: host)
+        }
+        let request = BMICalculateRequestDTO(weightKg: 70, heightCm: 175, age: 30, lang: "en")
+        let dto = try await service.calculateBMI(request: request)
+        try BMIDecoderRegressionPayload.assertFullGraph(dto)
+        let captured = try XCTUnwrap(BMIResponseURLProtocol.capturedRequest(host: host))
+        XCTAssertEqual(captured.url?.host, host)
+        XCTAssertEqual(captured.url?.path, "/api/v1/bmi/calculate")
+        XCTAssertEqual(captured.httpMethod, "POST")
+        XCTAssertEqual(captured.value(forHTTPHeaderField: "Content-Type"), "application/json")
+        XCTAssertEqual(captured.value(forHTTPHeaderField: "Accept"), "application/json")
+        XCTAssertNil(captured.value(forHTTPHeaderField: "Authorization"))
+        XCTAssertNil(captured.value(forHTTPHeaderField: "X-API-Key"))
+        let body = try XCTUnwrap(captured.httpBody)
+        let object = try XCTUnwrap(JSONSerialization.jsonObject(with: body) as? [String: Any])
+        XCTAssertEqual(Set(object.keys), Set(["weight_kg", "height_cm", "age", "lang"]))
+        XCTAssertEqual(object["weight_kg"] as? Double, 70)
+        XCTAssertEqual(object["height_cm"] as? Double, 175)
+        XCTAssertEqual(object["age"] as? Int, 30)
+        XCTAssertEqual(object["lang"] as? String, "en")
+    }
+
+    func test_actualHTTPClientPreservesLocalizedCategoryAndIndependentRatios() async throws {
+        let data = try BMIDecoderRegressionPayload.data(changes: [
+            ("category", "Нормальный вес"),
+            ("soft_paywall.message.lang", "en-US"),
+            ("wht_ratio", 0.47),
+            ("waist_risk.wht_ratio", 0.51),
+        ])
+        let (service, session, host) = try makeHTTPService(data: data)
+        defer {
+            session.invalidateAndCancel()
+            BMIResponseURLProtocol.remove(host: host)
+        }
+        let request = BMICalculateRequestDTO(weightKg: 70, heightCm: 175, age: 30, lang: "ru")
+        let dto = try await service.calculateBMI(request: request)
+        XCTAssertEqual(dto.category, "Нормальный вес")
+        XCTAssertEqual(dto.softPaywall?.message.lang, "en-US")
+        XCTAssertEqual(dto.whtRatio, 0.47)
+        XCTAssertEqual(dto.waistRisk?.whtRatio, 0.51)
+    }
+
+    func test_actualHTTPClientRejectsWrongRequiredField() async throws {
+        try await assertHTTPDecodingFailure(at: "group_display")
+        try await assertHTTPDecodingFailure(at: "soft_paywall.message.lang")
+        try await assertHTTPDecodingFailure(at: "soft_paywall.message.default_cta")
+    }
+
+    func test_actualHTTPClientRejectsMalformedOptionalReasonKey() async throws {
+        try await assertHTTPDecodingFailure(at: "soft_paywall.availability.reason_key")
+    }
+
+    private func assertHTTPDecodingFailure(at wirePath: String) async throws {
+        // Change one value in the successful production-path fixture.
+        let data = try BMIDecoderRegressionPayload.data(changes: [(wirePath, 7)])
+        let (service, session, host) = try makeHTTPService(data: data)
+        defer {
+            session.invalidateAndCancel()
+            BMIResponseURLProtocol.remove(host: host)
+        }
+        do {
+            _ = try await service.calculateBMI(
+                request: BMICalculateRequestDTO(weightKg: 70, heightCm: 175, age: 30)
+            )
+            XCTFail("Expected APIError.decodingFailed")
+        } catch let error as APIError {
+            guard case .decodingFailed(let message) = error else {
+                return XCTFail("Expected decoding failure, got: \(error)")
+            }
+            XCTAssertFalse(message.isEmpty)
+        }
+    }
+
+    private func makeHTTPService(data: Data, transportError: URLError.Code? = nil) throws
+        -> (BMIService, URLSession, String) {
+        let host = "bmi-\(UUID().uuidString.lowercased()).invalid"
+        let baseURL = try XCTUnwrap(URL(string: "https://\(host)"))
+        BMIResponseURLProtocol.configure(host: host, data: data, transportError: transportError)
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [BMIResponseURLProtocol.self]
+        configuration.httpCookieStorage = nil
+        configuration.urlCredentialStorage = nil
+        configuration.urlCache = nil
+        let session = URLSession(configuration: configuration)
+        let api = APIClient(baseURL: baseURL, httpClient: HTTPClient(session: session))
+        return (BMIService(apiClient: api), session, host)
+    }
+}
+
+// Test-only URLProtocol state is locked and keyed by a unique per-test host.
+// Each test removes only its entry; no global registration or shared-session mutation.
+private final class BMIResponseURLProtocol: URLProtocol, @unchecked Sendable {
+    private struct Entry {
+        let data: Data
+        let transportError: URLError.Code?
+        var request: URLRequest?
+    }
+    private static let lock = NSLock()
+    nonisolated(unsafe) private static var entries: [String: Entry] = [:]
+
+    static func configure(host: String, data: Data, transportError: URLError.Code?) {
+        withLock { entries[host] = Entry(data: data, transportError: transportError) }
+    }
+
+    static func remove(host: String) {
+        withLock { _ = entries.removeValue(forKey: host) }
+    }
+
+    static func capturedRequest(host: String) -> URLRequest? {
+        withLock { entries[host]?.request }
+    }
+
+    override static func canInit(with request: URLRequest) -> Bool { true }
+    override static func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+
+    override func startLoading() {
+        guard let host = request.url?.host else {
+            client?.urlProtocol(self, didFailWithError: URLError(.badURL))
+            return
+        }
+        let entry: Entry? = Self.withLock {
+            guard var entry = Self.entries[host] else { return nil }
+            var captured = request
+            if captured.httpBody == nil { captured.httpBody = Self.readBodyStream(request.httpBodyStream) }
+            entry.request = captured
+            Self.entries[host] = entry
+            return entry
+        }
+        guard let entry else {
+            client?.urlProtocol(self, didFailWithError: URLError(.resourceUnavailable))
+            return
+        }
+        if let code = entry.transportError {
+            client?.urlProtocol(self, didFailWithError: URLError(code))
+            return
+        }
+        guard let url = request.url, let response = HTTPURLResponse(
+            url: url, statusCode: 200, httpVersion: nil,
+            headerFields: ["Content-Type": "application/json"]
+        ) else {
+            client?.urlProtocol(self, didFailWithError: URLError(.badServerResponse))
+            return
+        }
+        client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+        client?.urlProtocol(self, didLoad: entry.data)
+        client?.urlProtocolDidFinishLoading(self)
+    }
+
+    override func stopLoading() {}
+
+    private static func withLock<T>(_ operation: () -> T) -> T {
+        lock.lock()
+        defer { lock.unlock() }
+        return operation()
+    }
+
+    private static func readBodyStream(_ stream: InputStream?) -> Data? {
+        guard let stream else { return nil }
+        stream.open()
+        defer { stream.close() }
+        var data = Data()
+        var buffer = [UInt8](repeating: 0, count: 1_024)
+        while true {
+            let count = stream.read(&buffer, maxLength: buffer.count)
+            if count < 0 { return nil }
+            if count == 0 { return data }
+            data.append(buffer, count: count)
         }
     }
 }

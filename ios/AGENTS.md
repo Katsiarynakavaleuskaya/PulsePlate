@@ -93,6 +93,12 @@
 
 **Contract note:** `category` is treated as display string (may be localized or token). iOS does not infer thresholds.
 
+Response `CodingKeys` match keys after the production decoder strategy; with
+`HTTPClient`'s `JSONDecoder.keyDecodingStrategy = .convertFromSnakeCase`, use
+Swift camelCase keys. BMI decoding
+regressions must exercise the real `BMIService -> APIClient -> HTTPClient` path
+and assert supplied nested optional values, alongside direct DTO checks.
+
 ## FitChef thin client policy
 
 - iOS must treat FitChef as a thin presentation layer over backend contracts; no local coaching logic, nutrition math, or entitlement inference in Swift.
