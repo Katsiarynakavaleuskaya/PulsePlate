@@ -60,6 +60,14 @@ through the rehearsal. Verify actual entries and links on a fresh connection
 before publishing any local version. Keep source admission separate from
 incoming data, preserve missing values and use one pinned generation per request.
 
+The v2 release in `food_sources/catalog_release*.py` is a synthetic-only,
+fresh-install rehearsal. Preserve the v1 wire format, socket roles and limits.
+Derive dependency targets from `catalog_release.edges`. Verify the complete
+frozen graph before comparing the predecessor and inserting its receipt.
+Readers use committed views or an explicit private content fingerprint.
+Never activate a v2 export. The separate offline identity audit receives
+operator-pinned evidence and cannot authorize a database write.
+
 ## FitChef domain invariants
 
 - FitChef domain code must consume canonical backend outputs; it must not recreate nutrition math, entitlement logic, or planner truth in `core/fitchef/*`.
