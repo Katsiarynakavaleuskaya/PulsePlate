@@ -3746,13 +3746,18 @@ Entries are sorted by priority, then theme, then title. Theme uses `Area:` when 
   - Priority: P1 (paid-path latency / provider reliability / data provenance)
   - Target PR: [PR #2269](https://github.com/Katsiarynakavaleuskaya/PulsePlate/pull/2269)
   - Branch: `codex/weekly-plan-cold-cache-external-food-boundary-r4`
-  - Status: Active three-PR recovery (identities, readers, then atomic publication in #2269), separate from tests-only PR #2255
+  - Status: [#2540](https://github.com/Katsiarynakavaleuskaya/PulsePlate/pull/2540) and [#2552](https://github.com/Katsiarynakavaleuskaya/PulsePlate/pull/2552) merged. Final writer, recovery and scheduled refresh under review in #2269.
+  - Writer scope (part 3 of 3): fetch the reviewed records by exact ID,
+    coordinate publication across local owners and keep active versions
+    consistent through bounded compensation. Manual USDA force is read-only.
+    Keep OFF snapshots and rollback evidence separate from the weekly roster.
+    This change grants no authority to replace incompatible installations.
   - Reader scope (part 2 of 3): admit only a local v2 snapshot with 23 matching
     USDA IDs, SR Legacy data type, publication date and replayable evidence.
     Keep 20 groups and require explicit variant keys for recipes. Separate
     ordinary search and detail caches, reject corrupt existing files without
     reacquisition by the legacy reader, and keep provider diagnostics private.
-    Managed acquisition, refresh, backups and rollback remain with #2269.
+    See the writer scope above for acquisition, refresh, backup and rollback.
     No automatic migration or activation is included.
   - Area: backend / weekly planning / USDA / Open Food Facts / cache integrity
   - Finding Type: cold-cache provider boundary and incomplete-cache acceptance
@@ -3774,7 +3779,7 @@ Entries are sorted by priority, then theme, then title. Theme uses `Area:` when 
     - `app/services/fitchef_runtime.py` (weekly-plan orchestration boundary)
     - `core/menu_engine.py` (default common-food loading consumer)
     - `core/food_apis/common_food_manifest.py:26` (reviewed SR Legacy groups)
-    - `core/food_apis/unified_db.py` (strict local reader, with exact detail acquisition reserved for #2269)
+    - `core/food_apis/unified_db.py` (strict local reader and exact detail acquisition)
     - `core/food_apis/usda_client.py` and
       `core/food_apis/openfoodfacts_client.py` (concrete provider logging sinks)
     - `core/food_apis/update_manager.py` (failed-update result boundary)
@@ -3783,6 +3788,9 @@ Entries are sorted by priority, then theme, then title. Theme uses `Area:` when 
     - `tests/test_unified_db_advanced.py`
     - `tests/test_food_apis_comprehensive_coverage.py`
     - `tests/test_food_apis_push95.py`
+    - `tests/edges/test_common_food_acquisition.py`
+    - `tests/edges/test_food_snapshot_recovery.py`
+    - `tests/edges/test_scheduler_edges.py`
   - Finite DoD:
     - One immutable v2 manifest declares 20 groups and 23 distinct records;
       the only admitted cache envelope has exactly `schema_version`,
@@ -3854,8 +3862,7 @@ Entries are sorted by priority, then theme, then title. Theme uses `Area:` when 
   - Owner: @katsiaryna_kavaleuskaya (Food Data / Backend)
   - Priority: P1 (blocking data identity / paid-path determinism)
   - Target PR: [PR #2540](https://github.com/Katsiarynakavaleuskaya/PulsePlate/pull/2540) for the identity roster, followed by local reading and [PR #2269](https://github.com/Katsiarynakavaleuskaya/PulsePlate/pull/2269) for publication and recovery
-  - Status: The identity roster is the first part. Full acquisition and replay remain required for #2269 closeout and before
-    any RecipeDB/FoodDB micronutrient ingestion
+  - Status: Roster and local reading merged in #2540 and #2552. Exact acquisition and replay under review in #2269. RecipeDB/FoodDB ingestion remains separate.
   - Area: backend / common-food manifest / canonical food identity
   - Origin: Review finding `r3760922228` established that exact provider/record
     binding prevents cross-provider evidence spoofing but does not prove that a

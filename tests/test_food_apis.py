@@ -630,27 +630,26 @@ class TestUnifiedFoodDatabase:
 
     def test_unified_database_get_foods(self, tmp_path: Path) -> None:
         """Test getting foods from unified database."""
-        mock_usda_food = USDAFoodItem(
-            fdc_id=123,
-            description="Test Chicken",
-            food_category="Poultry",
-            nutrients_per_100g={
-                "protein_g": 25.0,
-                "fat_g": 5.0,
-                "carbs_g": 0.0,
-                "kcal": 150.0,
-            },
-            data_type="Foundation",
-            publication_date="2024-01-01",
-        )
+        from core.food_apis.common_food_manifest import COMMON_FOODS_MANIFEST
 
         db = UnifiedFoodDatabase(str(tmp_path / "test_cache"))
         db.off_client = None
+
+        async def detail(fdc_id: int) -> USDAFoodItem:
+            return USDAFoodItem(
+                fdc_id, "Test food", "Fixture", {"protein_g": 25.0}, "SR Legacy", "2019-04-01"
+            )
+
         with (
-            patch.object(db.usda_client, "search_foods", return_value=[mock_usda_food]),
+            patch.object(db.usda_client, "get_food_details", side_effect=detail) as fetch,
+            patch.object(db.usda_client, "search_foods") as search,
             patch("core.food_apis.unified_db.asyncio.sleep", new=AsyncMock()),
         ):
             foods = asyncio.run(db.get_common_foods_database())
+            assert [c.args[0] for c in fetch.await_args_list] == list(
+                COMMON_FOODS_MANIFEST.values()
+            )
+            search.assert_not_awaited()
 
         assert "chicken_breast" in foods
         assert isinstance(foods["chicken_breast"], UnifiedFoodItem)

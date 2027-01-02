@@ -179,7 +179,7 @@ class DatabaseUpdateScheduler:
                 logger.info("Update loop cancelled")
                 break
             except Exception as e:
-                logger.error(f"Error in update loop: {e}")
+                logger.error("Error in update loop; category=%s", type(e).__name__)
                 # Continue running despite errors
                 await asyncio.sleep(self.retry_interval.total_seconds())
 
@@ -260,7 +260,7 @@ class DatabaseUpdateScheduler:
         except asyncio.CancelledError:
             raise
         except Exception:
-            logger.error("Error during update check", exc_info=True)
+            logger.error("Error during update check")
             return False
 
     async def _run_source_update(self, source: str) -> bool:
@@ -270,7 +270,11 @@ class DatabaseUpdateScheduler:
         try:
             logger.info(f"Running update for {source} (attempt {retry_count + 1})")
 
-            result = await self.update_manager.update_database(source)
+            # _run_update_check holds the lease and established that this source is due.
+            if source == "usda":
+                result = await self.update_manager.update_database(source, refresh_usda_cache=True)
+            else:
+                result = await self.update_manager.update_database(source)
 
             if result.success:
                 # Reset retry count on success
@@ -288,7 +292,7 @@ class DatabaseUpdateScheduler:
 
         except Exception as e:
             # Handle exception
-            self._handle_update_failure(source, [str(e)])
+            self._handle_update_failure(source, [type(e).__name__])
             return False
 
     def _handle_update_failure(self, source: str, errors: list[str]) -> None:
@@ -296,24 +300,23 @@ class DatabaseUpdateScheduler:
         self.retry_counts[source] = self.retry_counts.get(source, 0) + 1
 
         if self.retry_counts[source] >= self.max_retries:
-            logger.error(f"Max retries exceeded for {source} updates. Errors: {errors}")
+            logger.error(f"Max retries exceeded for {source} updates. Error count: {len(errors)}")
             # Reset retry count to try again next cycle
             self.retry_counts[source] = 0
         else:
             logger.warning(
                 f"Update failed for {source} (attempt {self.retry_counts[source]}). "
-                f"Will retry. Errors: {errors}"
+                f"Will retry. Error count: {len(errors)}"
             )
 
     def _on_update_complete(self, result: UpdateResult) -> None:
         """Callback for when an update completes."""
         if result.success:
-            logger.info(
-                f"Update notification: {result.source} updated successfully "
-                f"(v{result.old_version} → v{result.new_version})"
-            )
+            logger.info("Update notification: database updated")
         else:
-            logger.warning(f"Update notification: {result.source} update failed - {result.errors}")
+            logger.warning(
+                "Update notification: database update failed; errors=%d", len(result.errors)
+            )
 
     async def force_update(self, source: str | None = None) -> dict[str, UpdateResult]:
         """

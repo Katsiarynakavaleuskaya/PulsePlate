@@ -10,6 +10,7 @@ from typing import cast
 from unittest.mock import AsyncMock, MagicMock, Mock, patch
 
 import pytest
+from tests.helpers.fast_update_stubs import food_admin_headers
 from fastapi import FastAPI, Response
 from fastapi.routing import APIRoute
 from fastapi.testclient import TestClient
@@ -408,7 +409,7 @@ class TestDatabaseAdminEndpoints:
             assert response.status_code == 500
             assert response.json() == {"detail": "Failed to get database status"}
 
-    def test_force_update_error(self) -> None:
+    def test_force_update_error(self, monkeypatch: pytest.MonkeyPatch) -> None:
         """Test force update endpoint with error."""
         with (
             patch.dict(os.environ, {"API_KEY": "test_key"}),
@@ -419,8 +420,9 @@ class TestDatabaseAdminEndpoints:
         ):
             mock_scheduler.side_effect = Exception("Update error")
 
-            headers = {"X-API-Key": "test_key"}
-            response = self.client.post("/api/v1/admin/force-update", headers=headers)
+            response = self.client.post(
+                "/api/v1/admin/force-update", headers=food_admin_headers(monkeypatch)
+            )
             assert response.status_code == 500
             assert response.json() == {"detail": "Force update failed"}
 
@@ -439,7 +441,7 @@ class TestDatabaseAdminEndpoints:
         assert response.status_code == 500
         assert response.json() == {"detail": "Update check failed"}
 
-    def test_rollback_error(self) -> None:
+    def test_rollback_error(self, monkeypatch: pytest.MonkeyPatch) -> None:
         """Test rollback endpoint with error."""
         with (
             patch.dict(os.environ, {"API_KEY": "test_key"}),
@@ -450,9 +452,9 @@ class TestDatabaseAdminEndpoints:
         ):
             mock_scheduler.side_effect = Exception("Rollback error")
 
-            headers = {"X-API-Key": "test_key"}
             response = self.client.post(
-                "/api/v1/admin/rollback?source=test&target_version=1.0", headers=headers
+                "/api/v1/admin/rollback?source=test&target_version=1.0",
+                headers=food_admin_headers(monkeypatch),
             )
             assert response.status_code == 500
             detail = str(response.json().get("detail", ""))

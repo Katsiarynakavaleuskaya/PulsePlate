@@ -162,6 +162,17 @@ FitChef initiative note:
 - Canonical reference: `docs/contracts/FITCHEF_INITIATIVE_FOUNDATION.md`.
 - Contract freeze reference: `docs/contracts/FITCHEF_STRUCTURED_COACH_CONTRACT.md`.
 
+### Hidden food update operations
+
+Both `POST /api/v1/admin/force-update` and `POST /api/v1/admin/rollback` require
+one exact `X-API-Key` matching `API_KEY` and one `Authorization: Bearer` token
+matching a separately provisioned `FOOD_UPDATE_ADMIN_TOKEN`. Use an independent
+random 32–256 character token drawn from ASCII letters, digits and `._~-`.
+Missing configuration or ambiguous credentials deny the operation before
+scheduler access. Keep the operator secret out of clients. Read-only status,
+the internal worker and public OpenAPI remain unchanged. See
+`app/routers/admin_operations.py:41` and `tests/test_admin_scheduler_access.py:1700`.
+
 ## Deprecated Alias / Proxy-Only Surface
 
 These routes remain for compatibility and migration. They must not be described as an alternative canonical namespace. When no canonical replacement is documented yet, keep the route marked as legacy-compatible rather than inventing a target path.

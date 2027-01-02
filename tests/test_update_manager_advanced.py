@@ -5,16 +5,26 @@ RU: Дополнительные тесты для покрытия менедж
 EN: Additional coverage tests for database update manager module.
 """
 
+import asyncio
 import json
 import shutil
 import tempfile
+from collections.abc import Iterator
+from dataclasses import asdict
 from datetime import datetime, timedelta
 from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
-from core.food_apis.unified_db import UnifiedFoodItem
+from core.food_apis.unified_db import (
+    COMMON_FOODS_CACHE_SCHEMA_VERSION,
+    COMMON_FOODS_MANIFEST,
+    COMMON_FOODS_MANIFEST_VERSION,
+    CommonFoodsCacheAdmissionError,
+    UnifiedFoodItem,
+)
+from tests.helpers.fast_update_stubs import make_common_foods_envelope
 from core.food_apis.update_manager import (
     DatabaseUpdateManager,
     DatabaseVersion,
@@ -32,18 +42,19 @@ class TestDatabaseUpdateManagerAdditionalCoverage:
         shutil.rmtree(temp_dir)
 
     @pytest.fixture
-    def mock_manager(self, temp_cache_dir):
+    def mock_manager(self, temp_cache_dir: str) -> Iterator[DatabaseUpdateManager]:
         """Create DatabaseUpdateManager with mocked dependencies."""
         with (
             patch("core.food_apis.update_manager.USDAClient") as mock_usda,
             patch("core.food_apis.update_manager.OFFClient") as mock_off,
-            patch("core.food_apis.update_manager.UnifiedFoodDatabase") as mock_db,
+            # Exercise the real v2 validator and publisher. Only the providers are doubles.
+            patch("core.food_apis.unified_db.USDAClient", return_value=AsyncMock()),
+            patch("core.food_apis.unified_db.OFFClient", return_value=AsyncMock()),
             patch("core.food_apis.update_manager.OFF_AVAILABLE", True),
         ):
             # Mock the clients
             mock_usda.return_value = AsyncMock()
             mock_off.return_value = AsyncMock()
-            mock_db.return_value = AsyncMock()
 
             yield DatabaseUpdateManager(
                 cache_dir=temp_cache_dir,
@@ -51,84 +62,100 @@ class TestDatabaseUpdateManagerAdditionalCoverage:
                 max_rollback_versions=5,
             )
 
-    def test_save_versions_with_error(self, mock_manager):
+    def test_save_versions_with_error(self, mock_manager: DatabaseUpdateManager) -> None:
         """Test saving versions when file write fails."""
-        # Mock the file writing to fail
-        with patch("builtins.open", side_effect=IOError("Write failed")):
-            # Should not raise exception, just log error
-            mock_manager._save_versions()
-            # Test passes if no exception is raised
+        with patch(
+            "core.food_apis.update_manager.json.dump",
+            side_effect=OSError("Write failed"),
+        ):
+            with pytest.raises(
+                CommonFoodsCacheAdmissionError,
+                match="Database versions publication failed",
+            ):
+                mock_manager._save_versions()
 
-    @pytest.mark.asyncio
-    async def test_create_backup_success(self, mock_manager):
+    def test_create_backup_success(self, mock_manager: DatabaseUpdateManager) -> None:
         """Test creating backup successfully."""
-        # Mock unified_db to return some test data
         test_foods = {
-            "apple": UnifiedFoodItem(
-                name="Apple",
-                source="test",
-                nutrients_per_100g={"protein_g": 0.3},
-                source_id="apple_001",
+            standard_name: UnifiedFoodItem(
+                name=standard_name,
+                source="USDA FoodData Central",
+                nutrients_per_100g={"protein_g": 1.0},
+                source_id=str(COMMON_FOODS_MANIFEST[standard_name]),
                 cost_per_100g=1.0,
                 tags=["fruit"],
                 availability_regions=["US"],
+                category="Fixture",
+                nutrition_inputs=[
+                    {
+                        "source": "usda",
+                        "record_id": str(COMMON_FOODS_MANIFEST[standard_name]),
+                        "version_ref": "2019-04-01",
+                        "nutrients": {"protein_g": 1.0},
+                        "raw_payload": {"data_type": "SR Legacy"},
+                    }
+                ],
+                nutrition_provenance={"protein_g": "usda"},
+                nutrition_nutrient_confidence={"protein_g": 0.7},
+                nutrition_confidence=0.7,
             )
+            for index, standard_name in enumerate(COMMON_FOODS_MANIFEST)
         }
-        mock_manager.unified_db.get_common_foods_database = AsyncMock(return_value=test_foods)
+        cache_file = mock_manager.unified_db.cache_dir / "common_foods.json"
+        cache_file.write_text(
+            json.dumps(
+                {
+                    "schema_version": COMMON_FOODS_CACHE_SCHEMA_VERSION,
+                    "manifest_version": COMMON_FOODS_MANIFEST_VERSION,
+                    "items": {name: asdict(food) for name, food in test_foods.items()},
+                }
+            ),
+            encoding="utf-8",
+        )
+        canonical_mapping = {name: asdict(food) for name, food in test_foods.items()}
+        mock_manager.versions["usda"] = DatabaseVersion(
+            source="usda",
+            version="1.0.0",
+            last_updated="2026-08-11T00:00:00+00:00",
+            record_count=len(canonical_mapping),
+            checksum=mock_manager._calculate_checksum(canonical_mapping),
+            metadata={"state": "established"},
+        )
 
-        await mock_manager._create_backup("usda", "1.0.0")
+        asyncio.run(mock_manager._create_backup("usda", "1.0.0"))
 
         # Check if backup file was created
         backup_file = mock_manager.cache_dir / "usda_backup_1.0.0.json"
         assert backup_file.exists()
 
         # Check backup content
-        with open(backup_file, "r") as f:
+        with open(backup_file, "r", encoding="utf-8") as f:
             backup_data = json.load(f)
 
-        assert "apple" in backup_data
-        assert backup_data["apple"]["name"] == "Apple"
+        assert set(backup_data["items"]) == set(COMMON_FOODS_MANIFEST)
+        assert backup_data["items"]["chicken_breast"]["name"] == "chicken_breast"
 
-    @pytest.mark.asyncio
-    async def test_create_backup_with_error(self, mock_manager):
+    def test_create_backup_with_error(self, mock_manager: DatabaseUpdateManager) -> None:
         """Test creating backup when error occurs."""
-        # Mock unified_db to raise an error
-        mock_manager.unified_db.get_common_foods_database = AsyncMock(
-            side_effect=Exception("DB error")
-        )
 
-        # Should not raise exception, just log error
-        await mock_manager._create_backup("usda", "1.0.0")
-        # Test passes if no exception is raised
+        with pytest.raises(
+            CommonFoodsCacheAdmissionError,
+            match="Established source snapshot cannot be backed up",
+        ):
+            asyncio.run(mock_manager._create_backup("usda", "1.0.0"))
 
-    @pytest.mark.asyncio
-    async def test_load_backup_success(self, mock_manager):
+    def test_load_backup_success(self, mock_manager: DatabaseUpdateManager) -> None:
         """Test loading backup successfully."""
         # Create a test backup file
         backup_file = mock_manager.cache_dir / "usda_backup_1.0.0.json"
-        test_data = {
-            "apple": {
-                "name": "Apple",
-                "source": "test",
-                "nutrients_per_100g": {"protein_g": 0.3},
-                "source_id": "apple_001",
-                "cost_per_100g": 1.0,
-                "tags": ["fruit"],
-                "availability_regions": ["US"],
-            }
-        }
+        payload = make_common_foods_envelope()
+        backup_file.write_text(json.dumps(payload), encoding="utf-8")
+        loaded_foods = asyncio.run(mock_manager._load_backup("usda", "1.0.0"))
+        assert set(loaded_foods) == set(COMMON_FOODS_MANIFEST)
+        assert loaded_foods["spinach"].name == "Fixture spinach"
+        assert loaded_foods["spinach"].source == "USDA FoodData Central"
 
-        with open(backup_file, "w") as f:
-            json.dump(test_data, f)
-
-        loaded_foods = await mock_manager._load_backup("usda", "1.0.0")
-
-        assert "apple" in loaded_foods
-        assert loaded_foods["apple"].name == "Apple"
-        assert loaded_foods["apple"].source == "test"
-
-    @pytest.mark.asyncio
-    async def test_cleanup_old_backups(self, mock_manager):
+    def test_cleanup_old_backups(self, mock_manager: DatabaseUpdateManager) -> None:
         """Test cleaning up old backup files."""
         # Create several backup files with different timestamps
         for i in range(7):  # Create more than max_rollback_versions (5)
@@ -137,67 +164,90 @@ class TestDatabaseUpdateManagerAdditionalCoverage:
                 json.dump({"test": "data"}, f)
 
         # Run cleanup
-        await mock_manager._cleanup_old_backups("usda")
+        asyncio.run(mock_manager._cleanup_old_backups("usda"))
 
         # Check that only max_rollback_versions files remain
         backup_files = list(mock_manager.cache_dir.glob("usda_backup_*.json"))
         assert len(backup_files) <= mock_manager.max_rollback_versions
 
-    @pytest.mark.asyncio
-    async def test_cleanup_old_backups_with_error(self, mock_manager):
+    def test_cleanup_old_backups_with_error(self, mock_manager: DatabaseUpdateManager) -> None:
         """Test cleanup when error occurs."""
         # Mock glob to raise an error
         with patch.object(mock_manager.cache_dir, "glob", side_effect=Exception("Glob error")):
             # Should not raise exception, just log error
-            await mock_manager._cleanup_old_backups("usda")
+            asyncio.run(mock_manager._cleanup_old_backups("usda"))
             # Test passes if no exception is raised
 
-    @pytest.mark.asyncio
-    async def test_rollback_database_success(self, mock_manager):
+    def test_rollback_database_success(self, mock_manager: DatabaseUpdateManager) -> None:
         """Test successful database rollback."""
-        # Create a backup to rollback to
-        backup_file = mock_manager.cache_dir / "usda_backup_1.0.0.json"
-        test_data = {
-            "apple": {
-                "name": "Apple",
-                "source": "test",
-                "nutrients_per_100g": {"protein_g": 0.3},
-                "source_id": "apple_001",
-                "cost_per_100g": 1.0,
-                "tags": ["fruit"],
-                "availability_regions": ["US"],
+
+        async def exercise() -> None:
+            backup_file = mock_manager.cache_dir / "usda_backup_1.0.0.json"
+            test_data = {
+                standard_name: asdict(
+                    UnifiedFoodItem(
+                        name=standard_name,
+                        source="USDA FoodData Central",
+                        nutrients_per_100g={"protein_g": 1.0},
+                        source_id=str(COMMON_FOODS_MANIFEST[standard_name]),
+                        cost_per_100g=1.0,
+                        tags=["fixture"],
+                        availability_regions=["US"],
+                        category="Fixture",
+                        nutrition_inputs=[
+                            {
+                                "source": "usda",
+                                "record_id": str(COMMON_FOODS_MANIFEST[standard_name]),
+                                "version_ref": "2019-04-01",
+                                "nutrients": {"protein_g": 1.0},
+                                "raw_payload": {"data_type": "SR Legacy"},
+                            }
+                        ],
+                        nutrition_provenance={"protein_g": "usda"},
+                        nutrition_nutrient_confidence={"protein_g": 0.7},
+                        nutrition_confidence=0.7,
+                    )
+                )
+                for index, standard_name in enumerate(COMMON_FOODS_MANIFEST)
             }
-        }
 
-        with open(backup_file, "w") as f:
-            json.dump(test_data, f)
+            with open(backup_file, "w", encoding="utf-8") as f:
+                json.dump(make_common_foods_envelope(**test_data), f)
 
-        # Add current version
-        mock_manager.versions["usda"] = DatabaseVersion(
-            source="usda",
-            version="2.0.0",
-            last_updated=datetime.now().isoformat(),
-            record_count=100,
-            checksum="current_checksum",
-            metadata={},
-        )
+            current = make_common_foods_envelope()
+            active = mock_manager.unified_db.cache_dir / "common_foods.json"
+            active.write_text(json.dumps(current), encoding="utf-8")
+            mock_manager.versions["usda"] = DatabaseVersion(
+                source="usda",
+                version="2.0.0",
+                last_updated=datetime.now().isoformat(),
+                record_count=len(current["items"]),
+                checksum=mock_manager._calculate_checksum(current["items"]),
+                metadata={},
+            )
 
-        result = await mock_manager.rollback_database("usda", "1.0.0")
+            mock_manager._save_versions()
+            result = await mock_manager.rollback_database("usda", "1.0.0")
 
-        assert result is True
-        assert "usda" in mock_manager.versions
-        assert "rollback" in mock_manager.versions["usda"].version
-        assert mock_manager.versions["usda"].metadata["rolled_back_to"] == "1.0.0"
+            assert result is True
+            assert "usda" in mock_manager.versions
+            assert "rollback" in mock_manager.versions["usda"].version
+            assert mock_manager.versions["usda"].metadata["rolled_back_to"] == "1.0.0"
+            assert json.loads(active.read_text(encoding="utf-8"))["items"] == test_data
+            prior = await mock_manager._load_backup("usda", "2.0.0")
+            assert {key: asdict(item) for key, item in prior.items()} == current["items"]
 
-    @pytest.mark.asyncio
-    async def test_rollback_database_with_error(self, mock_manager):
+        asyncio.run(exercise())
+
+    def test_rollback_database_with_error(self, mock_manager: DatabaseUpdateManager) -> None:
         """Test rollback when error occurs."""
         # No backup file exists, should fail gracefully
-        result = await mock_manager.rollback_database("usda", "nonexistent")
+        result = asyncio.run(mock_manager.rollback_database("usda", "nonexistent"))
         assert result is False
 
-    @pytest.mark.asyncio
-    async def test_check_for_updates_without_off_client(self, mock_manager):
+    def test_check_for_updates_without_off_client(
+        self, mock_manager: DatabaseUpdateManager
+    ) -> None:
         """Test checking updates when OFF client is not available."""
         # Disable OFF client
         mock_manager.off_client = None
@@ -205,14 +255,13 @@ class TestDatabaseUpdateManagerAdditionalCoverage:
         # Mock USDA check
         mock_manager._check_usda_updates = AsyncMock(return_value=True)
 
-        result = await mock_manager.check_for_updates()
+        result = asyncio.run(mock_manager.check_for_updates())
 
         assert result["usda"] is True
         # OFF should not be checked when client is None
         assert "openfoodfacts" not in result or result["openfoodfacts"] is False
 
-    @pytest.mark.asyncio
-    async def test_update_database_with_callback_error(self, mock_manager):
+    def test_update_database_with_callback_error(self, mock_manager: DatabaseUpdateManager) -> None:
         """Test update database when callback raises error."""
 
         # Add a callback that raises an error
@@ -222,23 +271,24 @@ class TestDatabaseUpdateManagerAdditionalCoverage:
         mock_manager.add_update_callback(error_callback)
 
         # Should not crash despite callback error
-        result = await mock_manager.update_database("unknown_source")
+        result = asyncio.run(mock_manager.update_database("unknown_source"))
         assert result.success is False
 
-    @pytest.mark.asyncio
-    async def test_update_database_off_source(self, mock_manager):
+    def test_update_database_off_source(self, mock_manager: DatabaseUpdateManager) -> None:
         """Test updating OpenFoodFacts database."""
         # Mock the OFF client and its methods
-        mock_manager.off_client.search_products = AsyncMock(return_value=[])
-        mock_manager.unified_db.get_common_foods_database = AsyncMock(return_value={})
+        client = AsyncMock()
+        client.search_products.return_value = []
+        mock_manager.off_client = client
 
-        result = await mock_manager.update_database("openfoodfacts")
+        result = asyncio.run(mock_manager.update_database("openfoodfacts"))
 
-        # Should succeed even with empty data
+        client.search_products.assert_awaited_once_with("apple", page_size=5, strict=True)
+        assert not result.success
+        assert "openfoodfacts" not in mock_manager.versions
         assert result.source == "openfoodfacts"
 
-    @pytest.mark.asyncio
-    async def test_update_database_off_not_available(self, temp_cache_dir):
+    def test_update_database_off_not_available(self, temp_cache_dir: str) -> None:
         """Test updating OFF database when OFF is not available."""
         with (
             patch("core.food_apis.update_manager.USDAClient") as mock_usda,
@@ -252,7 +302,7 @@ class TestDatabaseUpdateManagerAdditionalCoverage:
 
             manager = DatabaseUpdateManager(cache_dir=temp_cache_dir)
 
-            result = await manager.update_database("openfoodfacts")
+            result = asyncio.run(manager.update_database("openfoodfacts"))
 
             assert result.success is False
             assert "Unknown source" in result.errors[0]
@@ -300,8 +350,7 @@ class TestEdgeCasesAndErrorHandling:
             # Should handle error gracefully and return empty dict
             assert manager.versions == {}
 
-    @pytest.mark.asyncio
-    async def test_validate_food_data_with_empty_source(self):
+    def test_validate_food_data_with_empty_source(self) -> None:
         """Test validation with empty source."""
         with (
             patch("core.food_apis.update_manager.USDAClient"),
@@ -323,7 +372,7 @@ class TestEdgeCasesAndErrorHandling:
 
             foods = {"invalid": invalid_food}
 
-            errors = await manager._validate_food_data(foods)
+            errors = asyncio.run(manager._validate_food_data(foods))
             assert len(errors) > 0
             assert "missing required fields" in errors[0]
 
@@ -332,21 +381,21 @@ class TestAsyncMethods:
     """Test specific async method coverage."""
 
     @pytest.fixture
-    def mock_manager(self):
+    def mock_manager(self, tmp_path: Path) -> Iterator[DatabaseUpdateManager]:
         """Create manager with mocked dependencies."""
         with (
             patch("core.food_apis.update_manager.USDAClient") as mock_usda,
             patch("core.food_apis.update_manager.OFFClient") as mock_off,
-            patch("core.food_apis.update_manager.UnifiedFoodDatabase") as mock_db,
+            # Exercise the real v2 validator and publisher. Only the providers are doubles.
+            patch("core.food_apis.unified_db.USDAClient", return_value=AsyncMock()),
+            patch("core.food_apis.unified_db.OFFClient", return_value=AsyncMock()),
         ):
             mock_usda.return_value = AsyncMock()
             mock_off.return_value = AsyncMock()
-            mock_db.return_value = AsyncMock()
 
-            yield DatabaseUpdateManager()
+            yield DatabaseUpdateManager(cache_dir=tmp_path)
 
-    @pytest.mark.asyncio
-    async def test_check_off_updates_recent_update(self, mock_manager):
+    def test_check_off_updates_recent_update(self, mock_manager: DatabaseUpdateManager) -> None:
         """Test checking OFF updates when recent update exists."""
         # Add recent version
         recent_time = datetime.now() - timedelta(hours=1)  # 1 hour ago
@@ -360,11 +409,10 @@ class TestAsyncMethods:
         )
 
         # Should not need update (interval is 24 hours)
-        result = await mock_manager._check_off_updates()
+        result = asyncio.run(mock_manager._check_off_updates())
         assert result is False
 
-    @pytest.mark.asyncio
-    async def test_check_off_updates_old_update(self, mock_manager):
+    def test_check_off_updates_old_update(self, mock_manager: DatabaseUpdateManager) -> None:
         """Test checking OFF updates when old update exists."""
         # Add old version
         old_time = datetime.now() - timedelta(hours=48)  # 48 hours ago
@@ -378,31 +426,68 @@ class TestAsyncMethods:
         )
 
         # Should need update (older than 24 hours)
-        result = await mock_manager._check_off_updates()
+        result = asyncio.run(mock_manager._check_off_updates())
         assert result is True
 
-    @pytest.mark.asyncio
-    async def test_update_usda_database_no_force_no_change(self, mock_manager):
+    def test_update_usda_database_no_force_no_change(
+        self, mock_manager: DatabaseUpdateManager
+    ) -> None:
         """Test USDA update when data hasn't changed and not forced."""
         # Set up existing version with same checksum as new data
+        established_foods = {
+            standard_name: UnifiedFoodItem(
+                name=standard_name,
+                source="USDA FoodData Central",
+                nutrients_per_100g={"protein_g": 1.0},
+                source_id=str(COMMON_FOODS_MANIFEST[standard_name]),
+                cost_per_100g=1.0,
+                tags=["fixture"],
+                availability_regions=["US"],
+                category="Fixture",
+                nutrition_inputs=[
+                    {
+                        "source": "usda",
+                        "record_id": str(COMMON_FOODS_MANIFEST[standard_name]),
+                        "version_ref": "2019-04-01",
+                        "nutrients": {"protein_g": 1.0},
+                        "raw_payload": {"data_type": "SR Legacy"},
+                    }
+                ],
+                nutrition_provenance={"protein_g": "usda"},
+                nutrition_nutrient_confidence={"protein_g": 0.7},
+                nutrition_confidence=0.7,
+            )
+            for index, standard_name in enumerate(COMMON_FOODS_MANIFEST)
+        }
+        cache_file = mock_manager.unified_db.cache_dir / "common_foods.json"
+        cache_file.write_text(
+            json.dumps(
+                {
+                    "schema_version": COMMON_FOODS_CACHE_SCHEMA_VERSION,
+                    "manifest_version": COMMON_FOODS_MANIFEST_VERSION,
+                    "items": {name: asdict(food) for name, food in established_foods.items()},
+                }
+            ),
+            encoding="utf-8",
+        )
+        established_mapping = {name: asdict(food) for name, food in established_foods.items()}
+        established_checksum = mock_manager._calculate_checksum(established_mapping)
         existing_version = DatabaseVersion(
             source="usda",
             version="1.0.0",
             last_updated="2023-01-01T00:00:00",
-            record_count=100,
-            checksum="same_checksum",
+            record_count=len(established_mapping),
+            checksum=established_checksum,
             metadata={},
         )
         mock_manager.versions["usda"] = existing_version
 
-        # Mock data that would produce same checksum
-        test_foods = {"apple": MagicMock()}
-        mock_manager.unified_db.get_common_foods_database = AsyncMock(return_value=test_foods)
-
-        # Mock checksum calculation to return same value
-        mock_manager._calculate_checksum = MagicMock(return_value="same_checksum")
-
-        result = await mock_manager._update_usda_database(force=False)
+        with patch.object(
+            mock_manager.unified_db,
+            "get_common_foods_database",
+            return_value=established_foods,
+        ) as acquire:
+            result = asyncio.run(mock_manager._update_usda_database(force=False))
 
         assert result.success is True
         assert result.old_version == "1.0.0"
@@ -410,6 +495,7 @@ class TestAsyncMethods:
         assert result.records_added == 0
         assert result.records_updated == 0
         assert result.records_removed == 0
+        acquire.assert_awaited_once_with(force_refresh=False)
 
 
 class TestUtilityMethods:

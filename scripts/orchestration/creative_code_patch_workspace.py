@@ -11,7 +11,7 @@ from pathlib import Path
 import re
 import shutil
 import stat
-import subprocess  # nosec B404: fixed git subprocess wrappers only (remove-by: 2027-01-01, ref: PR-2)
+import subprocess  # nosec B404: workspace isolation requires Git subprocesses (remove-by: 2027-03-31, ref: PR-2269)
 import sys
 import tempfile
 from typing import Any, Iterator
@@ -390,7 +390,7 @@ def run_git(
 ) -> subprocess.CompletedProcess[str]:
     """Run git with a resolved binary, no shell, and bounded capture."""
 
-    process = subprocess.run(  # nosec B603: absolute git binary with bounded argv for isolated PR-2 checkouts (remove-by: 2027-01-01, ref: PR-2)
+    process = subprocess.run(  # nosec B603: resolved Git and internal workspace argv, no shell (remove-by: 2027-03-31, ref: PR-2269)
         [resolve_git_binary(), *safe_git_config_args(), *args],
         cwd=str(cwd),
         env=git_env_without_parent_state(),

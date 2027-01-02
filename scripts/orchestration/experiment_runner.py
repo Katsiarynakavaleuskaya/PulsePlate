@@ -300,7 +300,7 @@ def _run_git(
     environment = _sanitized_git_env_without_parent_state()
     mutates_checkout = args[:1] in (["clone"], ["checkout"], ["apply"]) and "--check" not in args
     try:
-        process = subprocess.run(  # nosec B603: absolute git binary with bounded argv is required for isolated checkouts (remove-by: 2027-01-01, ref: PR-1082)
+        process = subprocess.run(  # nosec B603: resolved Git and internal checkout argv for isolated worktrees, no shell (remove-by: 2027-03-31, ref: PR-2269)
             argv,
             cwd=str(cwd),
             env=environment,

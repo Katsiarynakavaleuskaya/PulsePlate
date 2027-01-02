@@ -1,3 +1,4 @@
+import asyncio
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -5,16 +6,20 @@ import json
 
 import pytest
 
+from tests.helpers.fast_update_stubs import make_common_foods_envelope
+
 from core.food_apis import update_manager
 
 
-@pytest.mark.asyncio
-async def test_maybe_await_handles_coroutine() -> None:
-    async def coro():
-        return 42
+def test_maybe_await_handles_coroutine() -> None:
+    async def exercise() -> None:
+        async def coro():
+            return 42
 
-    assert await update_manager._maybe_await(coro()) == 42
-    assert await update_manager._maybe_await(7) == 7
+        assert await update_manager._maybe_await(coro()) == 42
+        assert await update_manager._maybe_await(7) == 7
+
+    asyncio.run(exercise())
 
 
 def test_food_to_dict_variants() -> None:
@@ -106,31 +111,18 @@ def test_food_to_dict_variants() -> None:
     assert json.dumps(fallback_with_attrs) is not None
 
 
-@pytest.mark.asyncio
-async def test_load_backup_foods_filters_entries(tmp_path: Path) -> None:
-    manager = object.__new__(update_manager.DatabaseUpdateManager)
-    manager.cache_dir = update_manager._PatchablePathWrapper(tmp_path)
-    backup = tmp_path / "usda_backup_backup.json"
-    backup.write_text(
-        """
-        {
-            "valid": {
-                "name": "valid",
-                "nutrients_per_100g": {},
-                "cost_per_100g": 1.0,
-                "tags": [],
-                "availability_regions": [],
-                "source": "test",
-                "source_id": "1"
-            },
-            "invalid": {
-                "name": "missing_fields"
-            }
-        }
-        """,
-        encoding="utf-8",
-    )
+def test_load_backup_foods_filters_entries(tmp_path: Path) -> None:
+    async def exercise() -> None:
+        manager = object.__new__(update_manager.DatabaseUpdateManager)
+        manager.cache_dir = update_manager._PatchablePathWrapper(tmp_path)
+        backup = tmp_path / "usda_backup_backup.json"
+        envelope = make_common_foods_envelope()
+        rows = envelope["items"]
+        backup.write_text(json.dumps(envelope), encoding="utf-8")
+        assert set(await manager._load_backup("usda", "backup")) == set(rows)
 
-    foods = await manager._load_backup("usda", "backup")
-    assert "valid" in foods
-    assert "invalid" not in foods
+        rows["lentils"] = {"name": "missing_fields"}
+        backup.write_text(json.dumps(envelope), encoding="utf-8")
+        assert await manager._load_backup("usda", "backup") == {}
+
+    asyncio.run(exercise())

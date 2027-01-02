@@ -10,6 +10,7 @@ from typing import Any, Dict, Iterator, cast
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
+from tests.helpers.fast_update_stubs import food_admin_headers
 from fastapi import HTTPException
 from fastapi.testclient import TestClient
 from starlette.types import ASGIApp
@@ -118,7 +119,9 @@ class TestComprehensiveCoverage:
         scheduler = make_scheduler_stub(usda_result=mock_result)
         patch_admin_get_update_scheduler(monkeypatch, scheduler)
 
-        response = self.client.post("/api/v1/admin/force-update", headers={"X-API-Key": "test_key"})
+        response = self.client.post(
+            "/api/v1/admin/force-update", headers=food_admin_headers(monkeypatch)
+        )
         # With successful mock, expect deterministic 200
         assert response.status_code == 200
         data = response.json()
@@ -141,7 +144,7 @@ class TestComprehensiveCoverage:
 
         response = self.client.post(
             "/api/v1/admin/force-update?source=usda",
-            headers={"X-API-Key": "test_key"},
+            headers=food_admin_headers(monkeypatch),
         )
         # With successful mock, expect deterministic 200
         assert response.status_code == 200
@@ -164,7 +167,9 @@ class TestComprehensiveCoverage:
             fake_get_scheduler_error,
         )
 
-        response = self.client.post("/api/v1/admin/force-update", headers={"X-API-Key": "test_key"})
+        response = self.client.post(
+            "/api/v1/admin/force-update", headers=food_admin_headers(monkeypatch)
+        )
         assert response.status_code == 500
         assert response.json() == {"detail": "Force update failed"}
 
@@ -227,7 +232,7 @@ class TestComprehensiveCoverage:
         response = self.client.post(
             "/api/v1/admin/rollback",
             params={"source": "usda", "target_version": "1.0"},
-            headers={"X-API-Key": "test_key"},
+            headers=food_admin_headers(monkeypatch),
         )
         # When rollback_database returns True, endpoint should return 200
         assert (
@@ -252,7 +257,7 @@ class TestComprehensiveCoverage:
         response = self.client.post(
             "/api/v1/admin/rollback",
             params={"source": "usda", "target_version": "1.0"},
-            headers={"X-API-Key": "test_key"},
+            headers=food_admin_headers(monkeypatch),
         )
 
         # Assert deterministic 500 error response
@@ -323,7 +328,7 @@ class TestComprehensiveCoverage:
         response = self.client.post(
             "/api/v1/admin/rollback",
             params={"source": "usda", "target_version": "1.0"},
-            headers={"X-API-Key": "test_key"},
+            headers=food_admin_headers(monkeypatch),
         )
 
         # Assert deterministic 500 error response
@@ -361,7 +366,7 @@ class TestComprehensiveCoverage:
         response = self.client.post(
             "/api/v1/admin/rollback",
             params={"source": "usda", "target_version": "1.0"},
-            headers={"X-API-Key": "test_key"},
+            headers=food_admin_headers(monkeypatch),
         )
 
         # Assert deterministic 500 error response when rollback returns False

@@ -11,10 +11,14 @@ This module provides a single interface to access multiple food databases
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Mapping
+from collections.abc import AsyncIterator, Mapping
+from contextlib import asynccontextmanager
+from contextvars import ContextVar
+import fcntl
 from copy import deepcopy
 import importlib
 import inspect
+from io import StringIO
 import json
 import logging
 import math
@@ -174,6 +178,9 @@ class CommonFoodsCacheAdmissionError(RuntimeError):
 
 _UNIFIED_CACHE_SCHEMA_VERSION: Final = "unified-food-cache.v2"
 COMMON_FOODS_CACHE_SCHEMA_VERSION: Final = "common-foods-cache.v2"
+COMMON_FOODS_ACQUISITION_TIMEOUT_SECONDS = 30.0
+COMMON_FOODS_ADMISSION_LOCK_POLL_SECONDS: Final = 0.01
+_COMMON_FOODS_FAILURE_COOLDOWN_SECONDS: Final = 30.0
 _COMMON_FOODS_ENVELOPE_FIELDS: Final = frozenset({"schema_version", "manifest_version", "items"})
 _COMMON_FOOD_ITEM_FIELDS: Final = frozenset(
     {
@@ -249,73 +256,122 @@ def _has_exact_canonical_provider_record_identity(
 _MISSING = object()
 
 
-def _read_cache_document(path: Path) -> object:
+_MAX_SNAPSHOT_BYTES: Final = 8 * 1024 * 1024
+
+
+def _read_regular_bytes(path: Path, limit: int = _MAX_SNAPSHOT_BYTES) -> bytes | None:
     """Only ENOENT before opening an observed file is a cache miss."""
     directory = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
     try:
         try:
             mode = os.stat(path.name, dir_fd=directory, follow_symlinks=False).st_mode
         except FileNotFoundError:
-            return _MISSING
+            return None
         if not stat.S_ISREG(mode):
             raise CommonFoodsCacheAdmissionError("Invalid common-food cache path")
         fd = os.open(path.name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=directory)
-        with os.fdopen(fd, "r", encoding="utf-8") as stream:
+        with os.fdopen(fd, "rb") as stream:
             if not stat.S_ISREG(os.fstat(fd).st_mode):
                 raise CommonFoodsCacheAdmissionError("Invalid common-food cache file")
-            return _load_common_foods_json(stream)
+            content = stream.read(limit + 1)
+            if len(content) > limit:
+                raise CommonFoodsCacheAdmissionError("Snapshot exceeds the byte limit")
+            return content
     finally:
         os.close(directory)
 
 
-def _require_flat_common_food_cache(payload: object) -> dict[str, UnifiedFoodItem]:
-    """Keep legacy optional fields, but never treat an envelope as flat data."""
-    if not isinstance(payload, dict) or _COMMON_FOODS_ENVELOPE_FIELDS.intersection(payload):
-        raise CommonFoodsCacheAdmissionError("Legacy publication requires flat rows")
-    rows: dict[str, UnifiedFoodItem] = {}
-    for key, row in payload.items():
-        if not isinstance(row, dict):
-            raise CommonFoodsCacheAdmissionError("Invalid legacy common-food row")
-        rows[key] = _check_unified_cache_row(key, asdict(UnifiedFoodItem(**row)))
-    return rows
+def _read_cache_document(path: Path) -> object:
+    content = _read_regular_bytes(path)
+    if content is None:
+        return _MISSING
+    with StringIO(content.decode("utf-8")) as stream:
+        return _load_common_foods_json(stream)
 
 
-def _publish_common_foods_cache(
-    cache_file: Path,
-    cache_data: dict[str, object],
-) -> bool:
-    """Publish a legacy flat file only if the cache is still absent."""
+# A database lease coordinates scheduler owners. A directory lock also covers
+# independent clients of the same local cache, including other processes.
+_MANAGED_WRITER: ContextVar[tuple[asyncio.Task[Any], Path] | None] = ContextVar(
+    "managed_food_writer", default=None
+)
 
-    temp_path: Path | None = None
+
+@asynccontextmanager
+async def _cache_publication(directory: Path, *, managed: bool) -> AsyncIterator[None]:
+    """Hold one advisory lock through publication, metadata and compensation."""
+    task = asyncio.current_task()
+    if task is None:
+        raise CommonFoodsCacheAdmissionError("Cache writer requires an async task")
+    owner = (task, directory.absolute())
+    if not managed and _MANAGED_WRITER.get() == owner:
+        yield
+        return
     try:
-        _require_flat_common_food_cache(cache_data)
-        if cache_file.parent.is_symlink():
-            raise CommonFoodsCacheAdmissionError("Invalid common-food cache directory")
-        with tempfile.NamedTemporaryFile(
-            mode="w",
-            encoding="utf-8",
-            dir=cache_file.parent,
-            prefix=".common_foods.",
-            suffix=".tmp",
-            delete=False,
-        ) as temp_file:
-            temp_path = Path(temp_file.name)
-            json.dump(cache_data, temp_file, indent=2, ensure_ascii=False, allow_nan=False)
-            temp_file.flush()
-            os.fsync(temp_file.fileno())
-        # Linking creates the destination atomically and cannot overwrite a
-        # snapshot installed while this process was acquiring or writing rows.
-        os.link(temp_path, cache_file)
-    except Exception:
-        logger.error("Failed to publish common-food cache")
-        return False
-    finally:
-        if temp_path is not None:
+        fd = os.open(directory, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    except OSError as exc:
+        raise CommonFoodsCacheAdmissionError("Invalid cache directory") from exc
+    try:
+        while True:
             try:
-                temp_path.unlink(missing_ok=True)
-            except OSError:
-                logger.error("Failed to clean common-food cache temp file")
-    return True
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except BlockingIOError:
+                if managed:
+                    raise CommonFoodsCacheAdmissionError("Cache writer already active") from None
+                await asyncio.sleep(COMMON_FOODS_ADMISSION_LOCK_POLL_SECONDS)
+        if not managed:
+            if _read_regular_bytes(directory / "database_versions.json") is not None:
+                raise CommonFoodsCacheAdmissionError("Versioned cache requires managed refresh")
+            yield
+            return
+        token = _MANAGED_WRITER.set(owner)
+        try:
+            yield
+        finally:
+            _MANAGED_WRITER.reset(token)
+    finally:
+        os.close(fd)
+
+
+def _sync_directory(directory: Path) -> None:
+    descriptor = os.open(directory, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        os.fsync(descriptor)
+    finally:
+        os.close(descriptor)
+
+
+def _restore_exact_file_state(path: Path, existed: bool, content: bytes) -> None:
+    """Restore one same-parent file state after a bounded publication failure."""
+    temporary_path: Path | None = None
+    try:
+        if existed:
+            with tempfile.NamedTemporaryFile(
+                mode="wb",
+                dir=path.parent,
+                prefix=f".{path.name}.restore.",
+                suffix=".tmp",
+                delete=False,
+            ) as temporary_file:
+                temporary_path = Path(temporary_file.name)
+                temporary_file.write(content)
+                temporary_file.flush()
+                os.fsync(temporary_file.fileno())
+            os.replace(temporary_path, path)
+            temporary_path = None
+        else:
+            path.unlink(missing_ok=True)
+
+        _sync_directory(path.parent)
+    finally:
+        if temporary_path is not None:
+            try:
+                temporary_path.unlink(missing_ok=True)
+            except OSError as exc:
+                logger.error(
+                    "File-state restore cleanup failed; category=%s",
+                    type(exc).__name__,
+                )
 
 
 def _load_time_module() -> Any:
@@ -674,6 +730,8 @@ class UnifiedFoodDatabase:
 
         # In-memory cache for this session
         self._memory_cache: Dict[str, UnifiedFoodItem] = {}
+        self._common_foods_publication_generation = 0
+        self._common_foods_failure_cooldown_until: float | None = None
 
         # Load persistent cache
         self._load_cache()
@@ -882,82 +940,162 @@ class UnifiedFoodDatabase:
 
         return None
 
-    async def get_common_foods_database(self) -> Dict[str, UnifiedFoodItem]:
-        """
-        RU: Получает базу часто используемых продуктов.
-        EN: Gets database of commonly used foods.
-
-        Returns a dictionary of common foods with standardized names.
-        """
-        # Check if we have cached common foods
-        cache_file = self.cache_dir / "common_foods.json"
-
+    @classmethod
+    def _admit_existing(cls, path: Path) -> Dict[str, UnifiedFoodItem] | None:
+        """Only an absent snapshot can start cold acquisition."""
         try:
-            document = _read_cache_document(cache_file)
-            if document is not _MISSING:
-                foods_db = _require_flat_common_food_cache(document)
-                logger.info("Loaded %d common foods from cache", len(foods_db))
-                return foods_db
+            document = _read_cache_document(path)
+            if document is _MISSING:
+                return None
+            return cls._validate_common_foods_envelope(document)
         except CommonFoodsCacheAdmissionError:
             raise
         except (OSError, TypeError, ValueError, OverflowError, RecursionError):
             raise CommonFoodsCacheAdmissionError("Invalid common-food cache") from None
 
-        # Build common foods database from USDA
-        common_searches = {
-            "chicken_breast": "chicken breast meat only cooked roasted",
-            "salmon": "salmon atlantic farmed cooked dry heat",
-            "lentils": "lentils mature seeds cooked boiled",
-            "spinach": "spinach raw",
-            "oats": "cereals oats regular and quick unenriched dry",
-            "broccoli": "broccoli raw",
-            "brown_rice": "rice brown long-grain cooked",
-            "quinoa": "quinoa cooked",
-            "almonds": "nuts almonds",
-            "greek_yogurt": "yogurt greek plain nonfat",
-            "eggs": "egg whole raw fresh",
-            "sweet_potato": "sweet potato raw unprepared",
-            "avocado": "avocados raw all commercial varieties",
-            "banana": "bananas raw",
-            "black_beans": "beans black mature seeds cooked boiled",
-            "tofu": "tofu raw firm prepared with calcium sulfate",
-            "olive_oil": "oil olive salad or cooking",
-            "milk": "milk reduced fat fluid 2% milkfat",
-            "carrots": "carrots raw",
-            "tomatoes": "tomatoes red ripe raw year round average",
-        }
+    async def get_common_foods_database(
+        self, *, force_refresh: bool = False
+    ) -> Dict[str, UnifiedFoodItem]:
+        """
+        RU: Получает базу часто используемых продуктов.
+        EN: Gets database of commonly used foods.
 
-        foods_db = {}
+        Returns the exact versioned common-food manifest or raises when a complete,
+        provenance-preserving snapshot cannot be atomically admitted.
+        """
+        cache_file = self.cache_dir / "common_foods.json"
+        if cache_file.is_symlink() or (cache_file.exists() and not cache_file.is_file()):
+            raise CommonFoodsCacheAdmissionError("Common-food cache path is not a regular file")
 
-        # Optional sleep override for faster tests
-        import os as _os
+        observed_publication_generation = self._common_foods_publication_generation
+        current = self._admit_existing(cache_file)
+        if current is not None and not force_refresh:
+            return current
 
-        _sleep_ms = int(_os.getenv("UNIFIED_DB_COMMON_SLEEP_MS", "100"))
+        cooldown_until = self._common_foods_failure_cooldown_until
+        if cooldown_until is not None and _load_time_module().monotonic() < cooldown_until:
+            raise CommonFoodsCacheAdmissionError(
+                "Common-food acquisition is cooling down after a recent failure"
+            )
 
-        for standard_name, search_query in common_searches.items():
+        event_loop = asyncio.get_running_loop()
+        admission_deadline = event_loop.time() + COMMON_FOODS_ACQUISITION_TIMEOUT_SECONDS
+        managed_refresh_started = False
+        try:
+            async with (
+                asyncio.timeout_at(admission_deadline),
+                _cache_publication(cache_file.parent, managed=False),
+            ):
+                cooldown_until = self._common_foods_failure_cooldown_until
+                if cooldown_until is not None and _load_time_module().monotonic() < cooldown_until:
+                    raise CommonFoodsCacheAdmissionError(
+                        "Common-food acquisition is cooling down after a recent failure"
+                    )
+
+                current = self._admit_existing(cache_file)
+                if current is not None and (
+                    not force_refresh
+                    or self._common_foods_publication_generation != observed_publication_generation
+                ):
+                    if event_loop.time() >= admission_deadline:
+                        raise TimeoutError
+                    return current
+
+                previous = _read_regular_bytes(cache_file)
+                managed_refresh_started = True
+                envelope = await self._acquire_common_foods_envelope()
+                foods_db = self._validate_common_foods_envelope(envelope)
+                if event_loop.time() >= admission_deadline:
+                    raise TimeoutError
+
+                if cache_file.is_symlink() or (cache_file.exists() and not cache_file.is_file()):
+                    raise CommonFoodsCacheAdmissionError(
+                        "Common-food cache path is not a regular file"
+                    )
+                prior = _read_regular_bytes(cache_file)
+                if prior != previous:
+                    raise CommonFoodsCacheAdmissionError(
+                        "Common-food cache changed during acquisition"
+                    )
+                prior_target_exists = prior is not None
+                prior_target_bytes = prior or b""
+                self._publish_common_foods_envelope(cache_file, envelope)
+                if event_loop.time() >= admission_deadline:
+                    try:
+                        _restore_exact_file_state(
+                            cache_file, prior_target_exists, prior_target_bytes
+                        )
+                    except OSError as exc:
+                        raise CommonFoodsCacheAdmissionError(
+                            "Common-food deadline compensation failed"
+                        ) from exc
+                    raise TimeoutError
+                logger.info("Published %d common foods atomically", len(foods_db))
+
+                self._common_foods_publication_generation += 1
+                self._common_foods_failure_cooldown_until = None
+
+                return foods_db
+        except asyncio.CancelledError:
+            raise
+        except TimeoutError as exc:
+            if managed_refresh_started:
+                self._common_foods_failure_cooldown_until = (
+                    _load_time_module().monotonic() + _COMMON_FOODS_FAILURE_COOLDOWN_SECONDS
+                )
+            raise CommonFoodsCacheAdmissionError(
+                "Common-food acquisition exceeded its total deadline"
+            ) from exc
+        except Exception:
+            if managed_refresh_started:
+                self._common_foods_failure_cooldown_until = (
+                    _load_time_module().monotonic() + _COMMON_FOODS_FAILURE_COOLDOWN_SECONDS
+                )
+            raise
+
+    async def _acquire_common_foods_envelope(self) -> dict[str, object]:
+        """Fetch each reviewed SR Legacy record directly, without free-text search or OFF."""
+        items: dict[str, object] = {}
+        try:
+            sleep_seconds = max(
+                0.0,
+                int(os.getenv("UNIFIED_DB_COMMON_SLEEP_MS", "100")) / 1000.0,
+            )
+        except (OverflowError, ValueError) as exc:
+            raise CommonFoodsCacheAdmissionError(
+                "Invalid common-food inter-row delay configuration"
+            ) from exc
+        manifest_rows = tuple(COMMON_FOODS_MANIFEST.items())
+        for row_index, (standard_name, fdc_id) in enumerate(manifest_rows):
             try:
-                results = await self.search_food(search_query, save_cache=False)
-                if results:
-                    # Take the first result (usually most relevant)
-                    foods_db[standard_name] = results[0]
+                food = await self.usda_client.get_food_details(fdc_id)
+                if (
+                    food is not None
+                    and type(food.fdc_id) is int
+                    and food.fdc_id == fdc_id
+                    and food.data_type == SR_LEGACY_DATA_TYPE
+                    and food.publication_date == SR_LEGACY_PUBLICATION_DATE
+                ):
+                    items[standard_name] = asdict(UnifiedFoodItem.from_usda_item(food))
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:
+                logger.warning(
+                    "Common-food row unresolved; category=%s",
+                    type(exc).__name__,
+                )
+            if row_index < len(manifest_rows) - 1:
+                await asyncio.sleep(sleep_seconds)
 
-                # Small delay to be respectful to the API (adjustable)
-                await asyncio.sleep(max(0.0, _sleep_ms / 1000.0))
-
-            except Exception as e:
-                logger.error("Common-food lookup failed; category=%s", type(e).__name__)
-                continue
-
-        # Save common foods cache
-        serialized_cache: dict[str, object] = {key: asdict(item) for key, item in foods_db.items()}
-        if _publish_common_foods_cache(cache_file, serialized_cache):
-            logger.info("Saved %d common foods to cache", len(foods_db))
-
-        return foods_db
+        return {
+            "schema_version": COMMON_FOODS_CACHE_SCHEMA_VERSION,
+            "manifest_version": COMMON_FOODS_MANIFEST_VERSION,
+            "items": items,
+        }
 
     @staticmethod
     def _validate_common_foods_envelope(envelope: object) -> Dict[str, UnifiedFoodItem]:
-        """Validate the complete versioned local snapshot before menu projection."""
+        """Validate the sole warm/cold admission contract for common foods."""
         if type(envelope) is not dict or set(envelope) != _COMMON_FOODS_ENVELOPE_FIELDS:
             raise CommonFoodsCacheAdmissionError("Invalid common-food cache envelope fields")
         if envelope["schema_version"] != COMMON_FOODS_CACHE_SCHEMA_VERSION:
@@ -1176,6 +1314,64 @@ class UnifiedFoodDatabase:
             admitted[standard_name] = candidate
 
         return admitted
+
+    @classmethod
+    def _publish_common_foods_envelope(cls, cache_file: Path, envelope: dict[str, object]) -> None:
+        """Publish through a unique same-parent temporary file and atomic replace."""
+        temporary_path: Path | None = None
+        try:
+            if cache_file.parent.is_symlink():
+                raise CommonFoodsCacheAdmissionError("Common-food cache directory is invalid")
+            if cache_file.is_symlink() or (cache_file.exists() and not cache_file.is_file()):
+                raise CommonFoodsCacheAdmissionError("Common-food cache path is not a regular file")
+            with tempfile.NamedTemporaryFile(
+                mode="w",
+                encoding="utf-8",
+                dir=cache_file.parent,
+                prefix=f".{cache_file.name}.",
+                suffix=".tmp",
+                delete=False,
+            ) as temporary_file:
+                temporary_path = Path(temporary_file.name)
+                json.dump(
+                    envelope,
+                    temporary_file,
+                    indent=2,
+                    ensure_ascii=False,
+                    allow_nan=False,
+                )
+                temporary_file.flush()
+                os.fsync(temporary_file.fileno())
+
+            staged = _read_cache_document(temporary_path)
+            cls._validate_common_foods_envelope(staged)
+            if staged != envelope:
+                raise CommonFoodsCacheAdmissionError("Common-food staged content is inconsistent")
+            if cache_file.is_symlink() or (cache_file.exists() and not cache_file.is_file()):
+                raise CommonFoodsCacheAdmissionError("Common-food cache path is not a regular file")
+            existing = _read_regular_bytes(cache_file)
+            prior_target_exists = existing is not None
+            prior_target_bytes = existing or b""
+            os.replace(temporary_path, cache_file)
+            temporary_path = None
+            try:
+                _sync_directory(cache_file.parent)
+            except OSError:
+                _restore_exact_file_state(cache_file, prior_target_exists, prior_target_bytes)
+                raise
+        except CommonFoodsCacheAdmissionError:
+            raise
+        except Exception as exc:
+            raise CommonFoodsCacheAdmissionError("Common-food cache publication failed") from exc
+        finally:
+            if temporary_path is not None:
+                try:
+                    temporary_path.unlink(missing_ok=True)
+                except OSError as exc:
+                    logger.error(
+                        "Common-food temporary cache cleanup failed; category=%s",
+                        type(exc).__name__,
+                    )
 
     async def close(self) -> None:
         """Close all API clients."""

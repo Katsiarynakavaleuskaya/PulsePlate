@@ -10,6 +10,7 @@ import textwrap
 from unittest.mock import MagicMock, patch
 
 import pytest
+from tests.helpers.fast_update_stubs import food_admin_headers
 from fastapi.testclient import TestClient
 from tests.helpers.fast_update_stubs import make_scheduler_stub, patch_admin_get_update_scheduler
 
@@ -473,5 +474,7 @@ class TestAppAdminEndpoints:
         """Test admin force update."""
         scheduler = make_scheduler_stub()
         patch_admin_get_update_scheduler(monkeypatch, scheduler)
-        response = client.post("/api/v1/admin/force-update", headers={"X-API-Key": "test_key"})
+        response = client.post(
+            "/api/v1/admin/force-update", headers=food_admin_headers(monkeypatch)
+        )
         assert response.status_code == 200

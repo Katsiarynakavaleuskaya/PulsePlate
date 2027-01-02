@@ -7,6 +7,7 @@ from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
+from tests.helpers.fast_update_stubs import food_admin_headers
 from app.routers.api_key import get_api_key
 from app.services import admin_operations
 from app.utils.feature_flags import _is_truthy
@@ -201,7 +202,7 @@ class TestAppMissingLinesCoverage:
 
         response = client.post(
             "/api/v1/admin/force-update",
-            headers={"X-API-Key": "test_key"},
+            headers=food_admin_headers(monkeypatch),
         )
         assert response.status_code == 200
 
@@ -235,7 +236,7 @@ class TestAppMissingLinesCoverage:
         patch_admin_get_update_scheduler(monkeypatch, scheduler)
         response = client.post(
             "/api/v1/admin/rollback?source=test&target_version=1.0",
-            headers={"X-API-Key": "test_key"},
+            headers=food_admin_headers(monkeypatch),
         )
         assert response.status_code == 200
 

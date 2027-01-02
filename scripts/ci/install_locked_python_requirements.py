@@ -2190,7 +2190,7 @@ wheel_tags = None
     try:
         invocation = Path(probe_python)
         identity = invocation.stat()
-        result = subprocess.run(  # nosec B603 # B603: fixed isolated target metadata probe, no external package import (remove-by: 2027-01-01, ref: PR-2017)
+        result = subprocess.run(  # nosec B603 # B603: isolated interpreter and fixed metadata probe without importing target packages (remove-by: 2027-03-31, ref: PR-2269)
             [probe_python, "-I", "-S", "-c", discovery],
             check=False,
             stdin=subprocess.DEVNULL,
@@ -3606,7 +3606,7 @@ def is_virtualenv_python(python_executable: str) -> bool:
     try:
         invocation = Path(resolved_python)
         initial = invocation.stat()
-        result = subprocess.run(  # nosec B603 # B603: argv uses an explicit Python executable and fixed venv probe code only (remove-by: 2027-01-01, ref: PR-litellm-hardening)
+        result = subprocess.run(  # nosec B603 # B603: explicit interpreter and fixed virtual environment probe, no shell (remove-by: 2027-03-31, ref: PR-2269)
             [resolved_python, "-I", "-S", "-c", probe],
             check=True,
             stdin=subprocess.DEVNULL,
@@ -3777,7 +3777,7 @@ def run_command(
             *original_argv[pip_offset + 2 :],
         ]
     try:
-        result = subprocess.run(  # nosec B603 # B603: commands are built internally from pinned requirement/install helpers only (remove-by: 2027-01-01, ref: PR-litellm-hardening)
+        result = subprocess.run(  # nosec B603 # B603: resolved interpreter and internal pip, venv or fixed probe argv, no shell (remove-by: 2027-03-31, ref: PR-2269)
             argv,
             check=False,
             capture_output=True,
@@ -3920,7 +3920,7 @@ def collect_startup_hook_failure_lines(
             or not os.access(invocation, os.X_OK)
         ):
             raise ValueError
-        result = subprocess.run(  # nosec B603 # B603: argv uses the selected Python interpreter plus a fixed repo guard script path (remove-by: 2027-01-01, ref: PR-litellm-hardening)
+        result = subprocess.run(  # nosec B603 # B603: revalidated interpreter and stock or explicitly selected trusted guard with site startup disabled (remove-by: 2027-03-31, ref: PR-2269)
             [python, *flags, str(selected), "--python-executable", python],
             stdin=subprocess.DEVNULL,
             stdout=subprocess.PIPE if stock else subprocess.DEVNULL,

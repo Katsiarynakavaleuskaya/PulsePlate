@@ -37,6 +37,7 @@ from app.routers.legal import build_terms_endpoint_payload
 from app.bootstrap import public_discovery
 from core.compliance import build_privacy_endpoint_payload
 import pytest
+from tests.helpers.fast_update_stubs import food_admin_headers
 
 
 def _find_route(client: TestClient, path: str, method: str = "GET") -> object:
@@ -408,7 +409,7 @@ class TestAdminOperationsService:
         assert client.get("/api/v1/admin/db-status", headers=headers).json() == {"db": "ok"}
         assert client.post(
             "/api/v1/admin/force-update",
-            headers=headers,
+            headers=food_admin_headers(monkeypatch),
             params={"source": "usda"},
         ).json() == {"source": "usda"}
         assert client.get("/api/v1/admin/check-updates", headers=headers).json() == {
@@ -416,7 +417,7 @@ class TestAdminOperationsService:
         }
         assert client.post(
             "/api/v1/admin/rollback",
-            headers=headers,
+            headers=food_admin_headers(monkeypatch),
             params={"source": "usda", "target_version": "1.0.0"},
         ).json() == {"source": "usda", "target_version": "1.0.0", "success": True}
 

@@ -6,7 +6,16 @@ from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any, Protocol, TypeVar, cast
 
 if TYPE_CHECKING:
+    import pytest
     from core.food_apis.unified_db import UnifiedFoodItem
+
+
+def food_admin_headers(monkeypatch: pytest.MonkeyPatch, *, key: str = "test_key") -> dict[str, str]:
+    """Opt a positive HTTP test into isolated food-operator credentials."""
+    operator = "synthetic-food-operator-test-credential"
+    monkeypatch.setenv("API_KEY", key)
+    monkeypatch.setenv("FOOD_UPDATE_ADMIN_TOKEN", operator)
+    return {"X-API-Key": key, "Authorization": f"Bearer {operator}"}
 
 
 class SchedulerLike(Protocol):
