@@ -4,12 +4,24 @@ Targeted tests to boost coverage to 97%+ for specific uncovered lines.
 
 import logging
 import os
+from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 from fastapi.testclient import TestClient
 
 from app.services import admin_operations
+
+
+def _assert_redacted_failure(
+    caplog: pytest.LogCaptureFixture, logger: str, expected: str, marker: str
+) -> None:
+    records = [record for record in caplog.records if record.name == logger]
+    assert [(record.levelno, record.getMessage()) for record in records] == [
+        (logging.ERROR, expected)
+    ]
+    assert records[0].exc_info is None and records[0].stack_info is None
+    assert marker not in caplog.text
 
 
 class TestTargetedCoverageBoost:
@@ -164,14 +176,34 @@ class TestTargetedCoverageBoost:
             _ = self.client.get("/api/v1/admin/db-status", headers={"X-API-Key": "test_key"})
             # Should not crash
 
-    def test_unified_db_py_lines_101_102(self) -> None:
-        """Test lines 101-102 in unified_db.py (_save_cache exception)."""
-        # Test _save_cache with exception
-        with patch("core.food_apis.unified_db.open", side_effect=Exception("Test error")):
-            from core.food_apis.unified_db import UnifiedFoodDatabase
+    def test_unified_db_py_lines_101_102(
+        self,
+        tmp_path: Path,
+        caplog: pytest.LogCaptureFixture,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """A failed temporary write leaves the ordinary cache absent and logs only its category."""
+        import asyncio
 
-            db = UnifiedFoodDatabase()
-            db._save_cache()  # Should not crash, just log error
+        from core.food_apis.unified_db import UnifiedFoodDatabase
+
+        monkeypatch.setenv("UNIFIED_DB_SAVE_THROTTLE_MS", "0")
+        db = UnifiedFoodDatabase(str(tmp_path))
+        marker = "private-cache-file-detail"
+        try:
+            with patch(
+                "core.food_apis.unified_db.tempfile.NamedTemporaryFile",
+                side_effect=OSError(marker),
+            ) as create:
+                db._save_cache()
+            create.assert_called_once()
+            assert create.call_args.kwargs["dir"] == tmp_path
+            assert not list(tmp_path.iterdir())
+            _assert_redacted_failure(
+                caplog, "core.food_apis.unified_db", "Error saving cache; category=OSError", marker
+            )
+        finally:
+            asyncio.run(db.close())
 
     def test_unified_db_py_line_133(self) -> None:
         """Test line 133 in unified_db.py (search_food with ValueError)."""
@@ -249,22 +281,29 @@ class TestTargetedCoverageBoost:
         errors = asyncio.run(manager._validate_food_data(foods))
         assert errors == ["Food test_food missing required fields"]
 
-    def test_update_manager_py_line_394(self, caplog: pytest.LogCaptureFixture) -> None:
-        """Test line 394 in update_manager.py (_cleanup_old_backups exception)."""
+    def test_update_manager_py_line_394(
+        self, tmp_path: Path, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        """A failed backup listing is nonfatal and does not expose the filesystem error."""
         import asyncio
 
-        with patch(
-            "core.food_apis.update_manager.Path.glob",
-            side_effect=Exception("Test error"),
-        ):
-            from core.food_apis.update_manager import DatabaseUpdateManager
+        from core.food_apis.update_manager import DatabaseUpdateManager
 
-            manager = DatabaseUpdateManager()
-            with caplog.at_level(logging.ERROR):
+        manager = DatabaseUpdateManager(cache_dir=tmp_path)
+        marker = "private-backup-path-detail"
+        try:
+            with patch.object(Path, "glob", autospec=True, side_effect=OSError(marker)) as listing:
                 result = asyncio.run(manager._cleanup_old_backups("usda"))
-
-        assert result is None
-        assert "Error cleaning up backups for usda: Test error" in caplog.text
+            listing.assert_called_once_with(tmp_path.resolve(), "usda_backup_*.json")
+            assert result is None
+            _assert_redacted_failure(
+                caplog,
+                "core.food_apis.update_manager",
+                "Backup retention failed; category=OSError",
+                marker,
+            )
+        finally:
+            asyncio.run(manager.close())
 
     def test_update_manager_py_line_497(self) -> None:
         """Test line 497 in update_manager.py (get_database_status)."""
