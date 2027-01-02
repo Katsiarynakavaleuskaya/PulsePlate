@@ -239,6 +239,24 @@ def check_session(row: object, session: tuple[int, str], previous: object = None
     return identity
 
 
+def synthetic_current_versions() -> dict[str, dict[str, object]]:
+    """Seed only the disposable smoke's due-check metadata, never catalog contents."""
+    import hashlib
+
+    checked_at = datetime.now(timezone.utc).isoformat()
+    return {
+        source: {
+            "source": source,
+            "version": "synthetic-current",
+            "last_updated": checked_at,
+            "record_count": count,
+            "checksum": hashlib.sha256(f"synthetic-current:{source}".encode()).hexdigest(),
+            "metadata": {"synthetic": True},
+        }
+        for source, count in (("usda", 23), ("openfoodfacts", 1))
+    }
+
+
 class Smoke:
     """Own only the fixed smoke's disposable Docker objects."""
 
@@ -506,17 +524,7 @@ class Smoke:
             f"?application_name={application}&connect_timeout=5",
         }
         env_args = [item for key, value in env.items() for item in ("-e", key + "=" + value)]
-        versions: dict[str, dict[str, object]] = {
-            source: {
-                "source": source,
-                "version": "synthetic-current",
-                "last_updated": datetime.now(timezone.utc).isoformat(),
-                "record_count": 0,
-                "checksum": "synthetic",
-                "metadata": {},
-            }
-            for source in ("usda", "openfoodfacts")
-        }
+        versions = synthetic_current_versions()
         seed_code = (
             "from pathlib import Path; p=Path('/app/cache/food_db'); p.mkdir(exist_ok=True); "
             + ("(p/'database_versions.json').write_text(" + repr(json.dumps(versions)) + ")")

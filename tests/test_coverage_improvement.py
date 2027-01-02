@@ -7,6 +7,7 @@ from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
+from tests.helpers.fast_update_stubs import food_admin_headers
 from fastapi.testclient import TestClient
 
 # Import the FastAPI app from app.py file
@@ -119,7 +120,9 @@ class TestCoverageImprovement:
             # Exception is expected, but the code should handle it gracefully
             pass
 
-    def test_update_manager_uncovered_lines(self, tmp_path: Path) -> None:
+    def test_update_manager_uncovered_lines(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
         """Test uncovered lines in update_manager.py."""
         with patch(
             "app.services.admin_operations.get_update_scheduler",
@@ -135,7 +138,7 @@ class TestCoverageImprovement:
             response = self.client.post(
                 "/api/v1/admin/rollback",
                 params={"source": "usda", "target_version": "1.0"},
-                headers={"X-API-Key": "test_key"},
+                headers=food_admin_headers(monkeypatch),
             )
 
         assert response.status_code == 500

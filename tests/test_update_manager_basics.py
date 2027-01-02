@@ -5,6 +5,7 @@ RU: Базовые тесты для модуля менеджера обнов�
 EN: Basic tests for database update manager module.
 """
 
+import asyncio
 import json
 import shutil
 import tempfile
@@ -14,6 +15,7 @@ from unittest.mock import AsyncMock, patch
 
 import pytest
 
+from tests.helpers.fast_update_stubs import add_persisted_version_store_stub
 from core.food_apis.unified_db import UnifiedFoodItem
 from core.food_apis.update_manager import (
     DatabaseUpdateManager,
@@ -138,8 +140,8 @@ class TestDatabaseUpdateManagerBasics:
                 "source": "usda",
                 "version": "1.0.0",
                 "last_updated": "2023-01-01T00:00:00",
-                "record_count": 100,
-                "checksum": "abc123",
+                "record_count": 23,
+                "checksum": "a" * 64,
                 "metadata": {},
             }
         }
@@ -161,7 +163,7 @@ class TestDatabaseUpdateManagerBasics:
             assert "usda" in manager.versions
             assert manager.versions["usda"].source == "usda"
             assert manager.versions["usda"].version == "1.0.0"
-            assert manager.versions["usda"].record_count == 100
+            assert manager.versions["usda"].record_count == 23
 
     def test_load_versions_with_invalid_json(self, temp_cache_dir):
         """Test loading versions with invalid JSON file."""
@@ -184,19 +186,19 @@ class TestDatabaseUpdateManagerBasics:
             # Should return empty dict when JSON is invalid
             assert manager.versions == {}
 
-    def test_save_versions(self, mock_manager):
+    def test_save_versions(self, mock_manager: DatabaseUpdateManager) -> None:
         """Test saving versions to file."""
         # Add test version
         test_version = DatabaseVersion(
-            source="test",
+            source="openfoodfacts",
             version="1.0.0",
             last_updated="2023-01-01T00:00:00",
             record_count=50,
-            checksum="test123",
+            checksum=mock_manager._calculate_checksum({"fixture": "v1"}),
             metadata={"test": True},
         )
 
-        mock_manager.versions["test"] = test_version
+        mock_manager.versions["openfoodfacts"] = test_version
         mock_manager._save_versions()
 
         # Check if file was created and contains correct data
@@ -205,10 +207,10 @@ class TestDatabaseUpdateManagerBasics:
         with open(mock_manager.versions_file, "r") as f:
             saved_data = json.load(f)
 
-        assert "test" in saved_data
-        assert saved_data["test"]["source"] == "test"
-        assert saved_data["test"]["version"] == "1.0.0"
-        assert saved_data["test"]["record_count"] == 50
+        assert "openfoodfacts" in saved_data
+        assert saved_data["openfoodfacts"]["source"] == "openfoodfacts"
+        assert saved_data["openfoodfacts"]["version"] == "1.0.0"
+        assert saved_data["openfoodfacts"]["record_count"] == 50
 
     def test_calculate_checksum(self, mock_manager):
         """Test checksum calculation."""
@@ -312,15 +314,15 @@ class TestDatabaseUpdateManagerAsync:
                 max_rollback_versions=5,
             )
 
-    @pytest.mark.asyncio
-    async def test_check_usda_updates_no_current_version(self, mock_manager):
+    def test_check_usda_updates_no_current_version(
+        self, mock_manager: DatabaseUpdateManager
+    ) -> None:
         """Test checking USDA updates when no current version exists."""
         # No current version - updates should be available
-        result = await mock_manager._check_usda_updates()
+        result = asyncio.run(mock_manager._check_usda_updates())
         assert result is True
 
-    @pytest.mark.asyncio
-    async def test_check_usda_updates_recent_update(self, mock_manager):
+    def test_check_usda_updates_recent_update(self, mock_manager: DatabaseUpdateManager) -> None:
         """Test checking USDA updates when recent update exists."""
         # Add recent version
         recent_time = datetime.now() - timedelta(hours=1)  # 1 hour ago
@@ -334,11 +336,10 @@ class TestDatabaseUpdateManagerAsync:
         )
 
         # Should not need update (interval is 24 hours)
-        result = await mock_manager._check_usda_updates()
+        result = asyncio.run(mock_manager._check_usda_updates())
         assert result is False
 
-    @pytest.mark.asyncio
-    async def test_check_usda_updates_old_update(self, mock_manager):
+    def test_check_usda_updates_old_update(self, mock_manager: DatabaseUpdateManager) -> None:
         """Test checking USDA updates when old update exists."""
         # Add old version
         old_time = datetime.now() - timedelta(hours=48)  # 48 hours ago
@@ -352,45 +353,43 @@ class TestDatabaseUpdateManagerAsync:
         )
 
         # Should need update (older than 24 hours)
-        result = await mock_manager._check_usda_updates()
+        result = asyncio.run(mock_manager._check_usda_updates())
         assert result is True
 
-    @pytest.mark.asyncio
-    async def test_check_off_updates_no_current_version(self, mock_manager):
+    def test_check_off_updates_no_current_version(
+        self, mock_manager: DatabaseUpdateManager
+    ) -> None:
         """Test checking OFF updates when no current version exists."""
         # No current version - updates should be available
-        result = await mock_manager._check_off_updates()
+        result = asyncio.run(mock_manager._check_off_updates())
         assert result is True
 
-    @pytest.mark.asyncio
-    async def test_check_for_updates_success(self, mock_manager):
+    def test_check_for_updates_success(self, mock_manager: DatabaseUpdateManager) -> None:
         """Test checking for updates across all sources."""
         # Mock the private methods
         mock_manager._check_usda_updates = AsyncMock(return_value=True)
         mock_manager._check_off_updates = AsyncMock(return_value=False)
 
-        result = await mock_manager.check_for_updates()
+        result = asyncio.run(mock_manager.check_for_updates())
 
         assert result["usda"] is True
         assert result["openfoodfacts"] is False
 
-    @pytest.mark.asyncio
-    async def test_check_for_updates_with_errors(self, mock_manager):
+    def test_check_for_updates_with_errors(self, mock_manager: DatabaseUpdateManager) -> None:
         """Test checking for updates when errors occur."""
         # Mock the private methods to raise exceptions
         mock_manager._check_usda_updates = AsyncMock(side_effect=Exception("USDA error"))
         mock_manager._check_off_updates = AsyncMock(side_effect=Exception("OFF error"))
 
-        result = await mock_manager.check_for_updates()
+        result = asyncio.run(mock_manager.check_for_updates())
 
         # Should handle errors gracefully
         assert result["usda"] is False
         assert result["openfoodfacts"] is False
 
-    @pytest.mark.asyncio
-    async def test_update_database_unknown_source(self, mock_manager):
+    def test_update_database_unknown_source(self, mock_manager: DatabaseUpdateManager) -> None:
         """Test updating database with unknown source."""
-        result = await mock_manager.update_database("unknown_source")
+        result = asyncio.run(mock_manager.update_database("unknown_source"))
 
         assert result.success is False
         assert result.source == "unknown_source"
@@ -399,10 +398,9 @@ class TestDatabaseUpdateManagerAsync:
         assert result.records_updated == 0
         assert result.records_removed == 0
 
-    @pytest.mark.asyncio
-    async def test_close(self, mock_manager):
+    def test_close(self, mock_manager: DatabaseUpdateManager) -> None:
         """Test closing manager connections."""
-        await mock_manager.close()
+        asyncio.run(mock_manager.close())
 
         # Verify all clients were closed
         mock_manager.usda_client.close.assert_called_once()
@@ -413,22 +411,20 @@ class TestDatabaseUpdateManagerAsync:
 class TestScheduledUpdate:
     """Test scheduled update functionality."""
 
-    @pytest.mark.asyncio
-    async def test_run_scheduled_update_no_updates(self):
+    def test_run_scheduled_update_no_updates(self, tmp_path: Path) -> None:
         """Test scheduled update when no updates are available."""
-        mock_manager = AsyncMock()
+        mock_manager = add_persisted_version_store_stub(AsyncMock(), tmp_path)
         mock_manager.check_for_updates.return_value = {"usda": False, "openfoodfacts": False}
 
-        results = await run_scheduled_update(mock_manager)
+        results = asyncio.run(run_scheduled_update(mock_manager))
 
         assert results == {}
-        mock_manager.check_for_updates.assert_called_once()
+        mock_manager.check_for_updates.assert_awaited_once()
         mock_manager.update_database.assert_not_called()
 
-    @pytest.mark.asyncio
-    async def test_run_scheduled_update_with_updates(self):
+    def test_run_scheduled_update_with_updates(self, tmp_path: Path) -> None:
         """Test scheduled update when updates are available."""
-        mock_manager = AsyncMock()
+        mock_manager = add_persisted_version_store_stub(AsyncMock(), tmp_path)
         mock_manager.check_for_updates.return_value = {"usda": True, "openfoodfacts": False}
 
         # Mock update result
@@ -445,12 +441,14 @@ class TestScheduledUpdate:
         )
         mock_manager.update_database.return_value = update_result
 
-        results = await run_scheduled_update(mock_manager)
+        results = asyncio.run(run_scheduled_update(mock_manager))
 
         assert "usda" in results
         assert results["usda"] == update_result
-        mock_manager.check_for_updates.assert_called_once()
-        mock_manager.update_database.assert_called_once_with("usda")
+        mock_manager.check_for_updates.assert_awaited_once()
+        mock_manager.update_database.assert_awaited_once_with(
+            "usda", force=True, refresh_usda_cache=True
+        )
 
 
 class TestValidateData:
@@ -466,8 +464,7 @@ class TestValidateData:
         ):
             yield DatabaseUpdateManager()
 
-    @pytest.mark.asyncio
-    async def test_validate_food_data_valid(self, mock_manager):
+    def test_validate_food_data_valid(self, mock_manager: DatabaseUpdateManager) -> None:
         """Test validation with valid food data."""
         # Create valid food item
         valid_food = UnifiedFoodItem(
@@ -482,11 +479,10 @@ class TestValidateData:
 
         foods = {"apple": valid_food}
 
-        errors = await mock_manager._validate_food_data(foods)
+        errors = asyncio.run(mock_manager._validate_food_data(foods))
         assert errors == []
 
-    @pytest.mark.asyncio
-    async def test_validate_food_data_missing_name(self, mock_manager):
+    def test_validate_food_data_missing_name(self, mock_manager: DatabaseUpdateManager) -> None:
         """Test validation with missing name."""
         invalid_food = UnifiedFoodItem(
             name="",  # Empty name
@@ -500,12 +496,13 @@ class TestValidateData:
 
         foods = {"invalid": invalid_food}
 
-        errors = await mock_manager._validate_food_data(foods)
+        errors = asyncio.run(mock_manager._validate_food_data(foods))
         assert len(errors) > 0
         assert "missing required fields" in errors[0]
 
-    @pytest.mark.asyncio
-    async def test_validate_food_data_missing_nutrients(self, mock_manager):
+    def test_validate_food_data_missing_nutrients(
+        self, mock_manager: DatabaseUpdateManager
+    ) -> None:
         """Test validation with missing primary macronutrients.
 
         Validation requires protein_g OR fat_g with value > 0.
@@ -528,12 +525,11 @@ class TestValidateData:
 
         foods = {"incomplete": food_missing_primary_macros}
 
-        errors = await mock_manager._validate_food_data(foods)
+        errors = asyncio.run(mock_manager._validate_food_data(foods))
         assert len(errors) > 0
         assert "missing primary macronutrients" in errors[0].lower()
 
-    @pytest.mark.asyncio
-    async def test_validate_food_data_negative_values(self, mock_manager):
+    def test_validate_food_data_negative_values(self, mock_manager: DatabaseUpdateManager) -> None:
         """Test validation with negative nutrient values."""
         food_negative = UnifiedFoodItem(
             name="Negative Food",
@@ -547,12 +543,13 @@ class TestValidateData:
 
         foods = {"negative": food_negative}
 
-        errors = await mock_manager._validate_food_data(foods)
+        errors = asyncio.run(mock_manager._validate_food_data(foods))
         assert len(errors) > 0
         assert "negative" in errors[0]
 
-    @pytest.mark.asyncio
-    async def test_validate_food_data_unrealistic_values(self, mock_manager):
+    def test_validate_food_data_unrealistic_values(
+        self, mock_manager: DatabaseUpdateManager
+    ) -> None:
         """Test validation with unrealistic nutrient values."""
         food_unrealistic = UnifiedFoodItem(
             name="Unrealistic Food",
@@ -570,6 +567,6 @@ class TestValidateData:
 
         foods = {"unrealistic": food_unrealistic}
 
-        errors = await mock_manager._validate_food_data(foods)
+        errors = asyncio.run(mock_manager._validate_food_data(foods))
         assert len(errors) > 0
         assert "unrealistic" in errors[0]

@@ -21,7 +21,8 @@ router = APIRouter()
 @router.post("/premium_bmr")
 async def premium_bmr_legacy(req: BMRRequestLegacy) -> BMRResponse:
     """Legacy BMR alias; intentionally preserves its historical public route shape."""
-    return await calculate_bmr_response(req)
+    response: BMRResponse = await calculate_bmr_response(req)
+    return response
 
 
 @router.post("/premium_targets", dependencies=[Depends(_get_api_key_dynamic)])

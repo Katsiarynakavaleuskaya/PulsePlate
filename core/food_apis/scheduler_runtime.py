@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import asyncio
 from concurrent.futures import ThreadPoolExecutor
-import json
+from io import StringIO
 import logging
 import os
 import threading
@@ -167,35 +167,36 @@ def _load_versions_fail_closed(
 ) -> VersionStateT:
     """Load one stable persisted snapshot and reject the loader's empty fallback."""
 
-    versions_file = update_manager.versions_file
-    file_existed = versions_file.exists()
-    serialized_text: str | None = None
-    serialized_data: object = None
+    from .unified_db import (
+        CommonFoodsCacheAdmissionError,
+        _load_common_foods_json,
+        _read_regular_bytes,
+    )
 
-    if file_existed:
-        try:
-            serialized_text = versions_file.read_text(encoding="utf-8")
-            serialized_data = json.loads(serialized_text)
-        except (OSError, UnicodeError, json.JSONDecodeError) as exc:
-            raise VersionStateRefreshError("persisted version metadata could not be read") from exc
-        if not isinstance(serialized_data, dict):
-            raise VersionStateRefreshError("persisted version metadata must be a JSON object")
+    versions_file = update_manager.versions_file
+    errors = (OSError, ValueError, OverflowError, RecursionError, CommonFoodsCacheAdmissionError)
+    try:
+        original = _read_regular_bytes(versions_file)
+        serialized_data = None
+        if original is not None:
+            with StringIO(original.decode("utf-8")) as stream:
+                serialized_data = _load_common_foods_json(stream)
+            if not isinstance(serialized_data, dict):
+                raise VersionStateRefreshError("persisted version metadata must be a JSON object")
+    except errors as exc:
+        raise VersionStateRefreshError("persisted version metadata could not be read") from exc
 
     persisted_versions = update_manager._load_versions()
-
-    if versions_file.exists() != file_existed:
+    try:
+        current = _read_regular_bytes(versions_file)
+    except errors as exc:
+        raise VersionStateRefreshError(
+            "persisted version metadata could not be revalidated"
+        ) from exc
+    if current != original:
         raise VersionStateRefreshError("persisted version metadata changed during refresh")
-    if file_existed:
-        try:
-            current_text = versions_file.read_text(encoding="utf-8")
-        except (OSError, UnicodeError) as exc:
-            raise VersionStateRefreshError(
-                "persisted version metadata could not be revalidated"
-            ) from exc
-        if current_text != serialized_text:
-            raise VersionStateRefreshError("persisted version metadata changed during refresh")
-        if serialized_data and not persisted_versions:
-            raise VersionStateRefreshError("persisted version metadata could not be decoded")
+    if serialized_data and not persisted_versions:
+        raise VersionStateRefreshError("persisted version metadata could not be decoded")
 
     return persisted_versions
 

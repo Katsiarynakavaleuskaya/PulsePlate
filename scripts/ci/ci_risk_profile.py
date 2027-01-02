@@ -256,6 +256,7 @@ RISK_GROUP_PATTERNS: dict[str, tuple[str, ...]] = {
         "frontend/src/api/*",
         "legacy_app.py",
         "scripts/generate_openapi.py",
+        "tests/test_account_auth.py",
         "tests/test_openapi_*.py",
     ),
     "food_catalog": (

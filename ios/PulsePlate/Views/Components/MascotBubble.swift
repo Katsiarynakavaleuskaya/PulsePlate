@@ -5,26 +5,13 @@ import SwiftUI
 struct MascotBubble: View {
   var textKey: LocalizedStringKey
 
-  // Cache FitChef asset existence to avoid repeated lookups on every body evaluation
-  private static let hasFitChefAsset = UIImage(named: "FitChef") != nil
-
   private var mascotImage: some View {
-    Group {
-      if Self.hasFitChefAsset {
-        Image("FitChef")
-          .resizable()
-          .scaledToFit()
-          .frame(width: 48, height: 48)
-          .accessibilityHidden(true)
-      } else {
-        Image(systemName: "fork.knife.circle.fill")
-          .resizable()
-          .scaledToFit()
-          .frame(width: 48, height: 48)
-          .foregroundStyle(.white.opacity(0.8))
-          .accessibilityHidden(true)
-      }
-    }
+    Image(ppRequiredBundleAsset: "FitChef")
+      .renderingMode(.original)
+      .resizable()
+      .scaledToFit()
+      .frame(width: 48, height: 48)
+      .accessibilityHidden(true)
   }
 
   var body: some View {
@@ -32,7 +19,7 @@ struct MascotBubble: View {
       mascotImage
       VStack(alignment: .leading, spacing: 6) {
         Text(textKey).foregroundStyle(.white)
-        Text("FitChef").font(.caption).foregroundStyle(.white.opacity(0.7))
+        Text("fitchef.coach_hub.navigation.title").font(.caption).foregroundStyle(.white.opacity(0.7))
       }
       .padding(12)
       .background(Color.white.opacity(0.08))
@@ -43,6 +30,5 @@ struct MascotBubble: View {
       )
     }
     .accessibilityElement(children: .combine)
-    .accessibilityLabel(Text("FitChef, ") + Text(textKey))
   }
 }

@@ -482,6 +482,15 @@ final class HomeExperienceTests: XCTestCase {
 
     func testHomePresentationSourceHasStableAccessibilityAndSourceOrder() throws {
         let source = try source(at: "ios/PulsePlate/Views/Home/HomeExperience.swift")
+        let navyNavigation = """
+            .navigationTitle(localized("home.navigation.title"))
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbarBackground(.visible, for: .navigationBar)
+            .toolbarColorScheme(.dark, for: .navigationBar)
+            """
+        XCTAssertTrue(source.filter { !$0.isWhitespace }.contains(
+            navyNavigation.filter { !$0.isWhitespace }
+        ))
 
         assertOrdered(
             [
@@ -511,6 +520,44 @@ final class HomeExperienceTests: XCTestCase {
         XCTAssertTrue(source.contains("dynamicTypeSize.isAccessibilitySize"))
         XCTAssertTrue(source.contains("horizontalSizeClass != .regular"))
         XCTAssertTrue(source.contains(".frame(maxWidth: 650)"))
+    }
+
+    func testHomeActionLinkLabelsIgnoredChildrenWithTheLocalizedActionTitle() throws {
+        let source = try source(at: "ios/PulsePlate/Views/Home/HomeExperience.swift")
+        let start = try XCTUnwrap(source.range(of: "private func actionLink(")).upperBound
+        let end = try XCTUnwrap(source[start...].range(of: "\n    }")).lowerBound
+        let link = String(source[start..<end])
+        let ignored = ".accessibilityElement(children: .ignore)"
+        let label = ".accessibilityLabel(Text(actionAccessibilityLabel(action)))"
+        let identifier = ".accessibilityIdentifier(action.accessibilityIdentifier)"
+        let chain = [ignored, label, identifier].joined()
+
+        func hasExplicitLabel(_ candidate: String) -> Bool {
+            let modifiers = candidate.components(separatedBy: .newlines)
+                .map { $0.trimmingCharacters(in: .whitespaces) }
+                .joined()
+            return modifiers.contains(chain) && occurrenceCount(of: label, in: candidate) == 1
+        }
+
+        XCTAssertTrue(hasExplicitLabel(link))
+        let parts = link.components(separatedBy: label)
+        let missing = parts.joined()
+        XCTAssertFalse(hasExplicitLabel(missing))
+        let restored = parts.joined(separator: label)
+        XCTAssertEqual(restored, link)
+        XCTAssertTrue(hasExplicitLabel(restored))
+
+        let helper = try XCTUnwrap(source.range(of: "private func actionAccessibilityLabel("))
+        let helperEnd = try XCTUnwrap(source[helper.upperBound...].range(of: "\n    }"))
+        assertOrdered(
+            [
+                "let title = localized(action.titleLocalizationKey)",
+                "guard let detailLocalizationKey = action.detailLocalizationKey else {",
+                "return title",
+                #"return "\(title). \(localized(detailLocalizationKey))""#,
+            ],
+            in: String(source[helper.upperBound..<helperEnd.lowerBound])
+        )
     }
 
     func testLocalizationHasExactFiniteHomeNamespaceAndFrozenValues() throws {
@@ -602,7 +649,7 @@ final class HomeExperienceTests: XCTestCase {
                 "home.action.today.detail": "Open today's nutrition view.",
                 "home.action.progress.title": "Progress",
                 "home.action.progress.detail": "Open your progress view.",
-                "home.action.coach.title": "FitChef Coach",
+                "home.action.coach.title": "PulsePlate Assistant",
                 "home.action.coach.detail": "Choose where to start.",
                 "home.action.week.title": "Week",
                 "home.action.week.detail": "Open weekly planning.",
@@ -640,7 +687,7 @@ final class HomeExperienceTests: XCTestCase {
                 "home.action.today.detail": "Откройте экран питания на сегодня.",
                 "home.action.progress.title": "Прогресс",
                 "home.action.progress.detail": "Откройте экран прогресса.",
-                "home.action.coach.title": "FitChef Coach",
+                "home.action.coach.title": "Помощник PulsePlate",
                 "home.action.coach.detail": "Выберите, с чего начать.",
                 "home.action.week.title": "Неделя",
                 "home.action.week.detail": "Откройте планирование на неделю.",
@@ -678,7 +725,7 @@ final class HomeExperienceTests: XCTestCase {
                 "home.action.today.detail": "Abre la vista de nutrición de hoy.",
                 "home.action.progress.title": "Progreso",
                 "home.action.progress.detail": "Abre la vista de progreso.",
-                "home.action.coach.title": "FitChef Coach",
+                "home.action.coach.title": "Asistente de PulsePlate",
                 "home.action.coach.detail": "Elige por dónde empezar.",
                 "home.action.week.title": "Semana",
                 "home.action.week.detail": "Abre la planificación semanal.",
@@ -720,6 +767,13 @@ final class HomeExperienceTests: XCTestCase {
         )
         await manager.refreshEntitlement(trigger: .launch)
         return manager
+    }
+
+    func testAccountReadinessRequiresCurrentConfirmedFields() {
+        XCTAssertEqual(HomeExperience.profileReadiness(confirmed: nil), .missingRequiredInputs)
+        XCTAssertEqual(
+            HomeExperience.profileReadiness(confirmed: completeProfile()), .readyForBackendValidation
+        )
     }
 
     private func completeProfile() -> ProNutritionProfile {

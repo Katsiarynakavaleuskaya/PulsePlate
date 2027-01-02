@@ -13,6 +13,7 @@ from typing import Any, cast
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
+from tests.helpers.fast_update_stubs import food_admin_headers
 from fastapi.testclient import TestClient
 from starlette.types import ASGIApp
 from tests.helpers.fast_update_stubs import add_persisted_version_store_stub
@@ -74,7 +75,9 @@ class TestUpdateManagerEndpoints:
         assert response.json() == {"detail": "Update check failed"}
         assert "secret-token" not in response.text
 
-    def test_rollback_success(self, client: TestClient, tmp_path: Path) -> None:
+    def test_rollback_success(
+        self, client: TestClient, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
         """Test successful database rollback."""
         mock_scheduler = MagicMock()
         mock_update_manager = add_persisted_version_store_stub(MagicMock(), tmp_path)
@@ -88,7 +91,7 @@ class TestUpdateManagerEndpoints:
         ):
             response = client.post(
                 "/api/v1/admin/rollback?source=usda&target_version=1.0.0",
-                headers={"X-API-Key": "test-key"},
+                headers=food_admin_headers(monkeypatch, key="test-key"),
             )
 
         assert response.status_code == 200
@@ -98,7 +101,9 @@ class TestUpdateManagerEndpoints:
         mock_get_scheduler.assert_awaited_once()
         mock_update_manager.rollback_database.assert_awaited_once()
 
-    def test_rollback_failure(self, client: TestClient, tmp_path: Path) -> None:
+    def test_rollback_failure(
+        self, client: TestClient, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
         """Test failed database rollback."""
         mock_scheduler = MagicMock()
         mock_update_manager = add_persisted_version_store_stub(MagicMock(), tmp_path)
@@ -112,7 +117,7 @@ class TestUpdateManagerEndpoints:
         ):
             response = client.post(
                 "/api/v1/admin/rollback?source=usda&target_version=1.0.0",
-                headers={"X-API-Key": "test-key"},
+                headers=food_admin_headers(monkeypatch, key="test-key"),
             )
 
         assert response.status_code == 500
@@ -120,7 +125,9 @@ class TestUpdateManagerEndpoints:
         mock_get_scheduler.assert_awaited_once()
         mock_update_manager.rollback_database.assert_awaited_once()
 
-    def test_rollback_exception(self, client: TestClient, tmp_path: Path) -> None:
+    def test_rollback_exception(
+        self, client: TestClient, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
         """Test rollback with exception."""
         mock_scheduler = MagicMock()
         mock_update_manager = add_persisted_version_store_stub(MagicMock(), tmp_path)
@@ -134,7 +141,7 @@ class TestUpdateManagerEndpoints:
         ):
             response = client.post(
                 "/api/v1/admin/rollback?source=usda&target_version=invalid",
-                headers={"X-API-Key": "test-key"},
+                headers=food_admin_headers(monkeypatch, key="test-key"),
             )
 
         assert response.status_code == 500

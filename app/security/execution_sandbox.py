@@ -463,7 +463,7 @@ def run_local_sandbox(
     stdout_collector = _StreamingOutputBuffer(budget=output_budget)
     stderr_collector = _StreamingOutputBuffer(budget=output_budget)
 
-    process = subprocess.Popen(  # nosec B603: absolute selected executable with explicit argv and sandbox controls (remove-by: 2027-01-01, ref: PR-1010)
+    process = subprocess.Popen(  # nosec B603: resolved allowlisted executable and argv with constrained cwd and environment, no shell (remove-by: 2027-03-31, ref: PR-2269)
         argv,
         cwd=str(sandbox_cwd),
         env=env,

@@ -151,7 +151,8 @@ struct FitChefSupportChoiceExperience: View {
     }
 
     private var fitChefImage: some View {
-        Image("FitChef")
+        Image(ppRequiredBundleAsset: "FitChef")
+            .renderingMode(.original)
             .resizable()
             .scaledToFit()
             .frame(width: fitChefImageSize, height: fitChefImageSize)

@@ -64,10 +64,10 @@ EXACT_NPM_SEMVER_RE = re.compile(
 )
 MIN_DOMPURIFY_VERSION = Version("3.5.0")
 MIN_ZOD_VERSION = Version("4.6.6")
-MIN_JS_YAML_VERSION = Version("4.3.2")
+MIN_JS_YAML_VERSION = Version("4.3.3")
 MIN_POSTCSS_VERSION = Version("8.5.23")
 MIN_UNDICI_VERSION = Version("7.30.1")
-MIN_WS_VERSION = Version("8.23.0")
+MIN_WS_VERSION = Version("8.23.4")
 BRACE_EXPANSION_APPROVED_OUTPUTS = {2: "2.1.4", 5: "5.0.9"}
 BRACE_EXPANSION_OVERRIDE_CARRIERS = {
     2: "minimatch@3",
@@ -534,11 +534,13 @@ FRONTEND_SECURITY_TARGETS = {
     },
     "js-yaml": {
         "manifest_path": ("overrides", "js-yaml"),
-        "manifest_value": "4.3.2",
+        "manifest_value": "4.3.3",
         "floor": str(MIN_JS_YAML_VERSION),
-        "selected": "4.3.2",
-        # Full reconciled GAD cutoff: 2026-09-14T10:30:42Z, including non-base branches.
+        "selected": "4.3.3",
+        # Preserve the September cutoff and add the December 31 npm audit finding.
         "advisories": {
+            "GHSA-2xrw-5p2q-h55j": (">=3.0.0,<3.15.3", ">=4.0.0,<4.3.3"),
+            "GHSA-r3ph-w7gj-g6xm": (">=5.0.0,<=5.4.0",),
             "GHSA-2883-xcg3-v3hh": (">=4.0.0,<4.3.2", ">=3.0.0,<3.15.2"),
             "GHSA-5p4m-2wfm-xmqj": (">=4.0.0,<4.3.1", ">=3.0.0,<3.15.1"),
             "GHSA-pm4m-ph32-ghv5": (">=5.0.0,<=5.2.1",),
@@ -585,8 +587,9 @@ FRONTEND_SECURITY_BOUNDARY_CASES = (
     ("zod-selected", "zod", "4.6.7", True),
     ("zod-later", "zod", "4.6.8", True),
     ("js-yaml-below", "js-yaml", "4.3.1", False),
-    ("js-yaml-floor", "js-yaml", "4.3.2", True),
-    ("js-yaml-selected", "js-yaml", "4.3.2", True),
+    ("js-yaml-previous", "js-yaml", "4.3.2", False),
+    ("js-yaml-floor", "js-yaml", "4.3.3", True),
+    ("js-yaml-selected", "js-yaml", "4.3.3", True),
     ("postcss-below", "postcss", "8.5.22", False),
     ("postcss-floor", "postcss", "8.5.23", True),
     ("postcss-selected", "postcss", "8.5.26", True),
@@ -5012,6 +5015,9 @@ def test_frontend_security_targets_reject_prerelease_false_green(target: str) ->
 # Independent expected GAD rows and boundary witnesses, not generated from the policy.
 # Historical transition/base hashes belong to the security owner document, not this oracle.
 JS_YAML_ADVISORY_BOUNDARIES = (
+    ("GHSA-r3ph-w7gj-g6xm", ">=5.0.0,<=5.4.0", ("5.0.0", "5.4.0"), ("4.99.99", "5.4.1")),
+    ("GHSA-2xrw-5p2q-h55j", ">=3.0.0,<3.15.3", ("3.0.0", "3.15.2"), ("2.99.99", "3.15.3")),
+    ("GHSA-2xrw-5p2q-h55j", ">=4.0.0,<4.3.3", ("4.0.0", "4.3.2"), ("3.99.99", "4.3.3")),
     ("GHSA-2883-xcg3-v3hh", ">=4.0.0,<4.3.2", ("4.0.0", "4.3.1"), ("3.99.99", "4.3.2")),
     ("GHSA-2883-xcg3-v3hh", ">=3.0.0,<3.15.2", ("3.0.0", "3.15.1"), ("2.99.99", "3.15.2")),
     ("GHSA-5p4m-2wfm-xmqj", ">=4.0.0,<4.3.1", ("4.0.0", "4.3.0"), ("3.99.99", "4.3.1")),
@@ -5059,7 +5065,7 @@ def test_js_yaml_each_advisory_range_boundary(
     predicate = SpecifierSet(ranges[ranges.index(raw_range)])
     for version in affected:
         assert _parse_version(value=version, source=advisory) in predicate
-    for version in (*unaffected, "4.3.2"):
+    for version in (*unaffected, "4.3.3"):
         assert _parse_version(value=version, source=advisory) not in predicate
 
 
@@ -5139,13 +5145,13 @@ def test_js_yaml_guard_rejects_invalid_occurrences(
         )
     elif case in {"top-vulnerable", "safe-unselected"}:
         packages[target_path] = _transitive_npm_entry(
-            target="js-yaml", version="4.3.1" if case == "top-vulnerable" else "4.3.3"
+            target="js-yaml", version="4.3.2" if case == "top-vulnerable" else "4.3.4"
         )
     elif case == "alias":
         package["name"] = "js-yaml"
         packages["node_modules/renamed"] = packages.pop(target_path)
     elif case == "wrong-source":
-        package["resolved"] = "https://example.invalid/js-yaml/-/js-yaml-4.3.2.tgz"
+        package["resolved"] = "https://example.invalid/js-yaml/-/js-yaml-4.3.3.tgz"
     elif case == "source-version":
         package["resolved"] = "https://registry.npmjs.org/js-yaml/-/js-yaml-4.3.1.tgz"
     elif case == "name-conflict":
@@ -5211,9 +5217,9 @@ def test_js_yaml_guard_rejects_duplicate_json_members(
     path = frontend_security_repo / "frontend" / basename
     source = path.read_text(encoding="utf-8")
     if basename == "package.json":
-        source = source.replace('"js-yaml": "4.3.2"', '"js-yaml": "4.3.1", "js-yaml": "4.3.2"')
+        source = source.replace('"js-yaml": "4.3.3"', '"js-yaml": "4.3.2", "js-yaml": "4.3.3"')
     else:
-        source = source.replace('"version": "4.3.2"', '"version": "4.3.1", "version": "4.3.2"')
+        source = source.replace('"version": "4.3.3"', '"version": "4.3.2", "version": "4.3.3"')
     path.write_text(source, encoding="utf-8")
     with pytest.raises(AssertionError, match="duplicate JSON key"):
         _assert_frontend_security_targets(root=frontend_security_repo)
@@ -5500,7 +5506,52 @@ DEPSEC_2_RANGES: dict[str, dict[str, tuple[str, ...]]] = {
 }
 
 
-DEPSEC_2_GLOB_FLOOR = Version("14.0.8")
+# Extend the active guard without rewriting the hash-bound DEPSEC-2 inventory.
+NPM_20261231_RANGES: dict[str, dict[str, tuple[str, ...]]] = {
+    "glob": {
+        "GHSA-w4g8-mp59-hhc3": (">=9.2.0,<15.0.14",),
+        "GHSA-c2rc-mfgr-7g6v": (">=14.0.0,<14.0.9", ">=15.0.0,<15.0.3"),
+        "GHSA-hp5p-9wvv-f553": (">=14.0.6,<14.0.8", ">=15.0.0,<15.0.1"),
+        "GHSA-ph72-6qx5-m2gq": (">=10.4.0,<=15.0.4",),
+    },
+    "@isaacs/nonrecursive-glob-match": {
+        "GHSA-69rp-mmxg-f33g": (">=1.0.1,<=1.1.10",),
+    },
+    "minimatch": {
+        "GHSA-69rp-mmxg-f33g": (">=11.0.0,<=11.0.22",),
+        "GHSA-x3pc-7mcg-p4r2": (">=11.0.8,<11.0.14",),
+        "GHSA-p9q2-3w37-w9wr": (">=11.0.0,<11.0.25",),
+        "GHSA-49wm-jrhm-7jr8": (">=11.0.3,<=11.0.11",),
+        "GHSA-2mvf-44v5-7m6v": (">=11.0.6,<=11.0.10",),
+    },
+    "ws": {
+        "GHSA-8862-65x6-997w": (
+            ">=2.0.0,<5.2.10",
+            ">=6.0.0,<6.2.9",
+            ">=7.0.0,<7.5.16",
+            ">=8.0.0,<8.23.4",
+        ),
+        "GHSA-25qv-j4h4-x525": (
+            ">=2.0.0,<5.2.10",
+            ">=6.0.0,<6.2.9",
+            ">=7.0.0,<7.5.16",
+            ">=8.0.0,<8.23.4",
+        ),
+        "GHSA-rx28-c24h-x234": (
+            "<5.2.9",
+            ">=6.0.0,<6.2.8",
+            ">=7.0.0,<7.5.15",
+            ">=8.0.0,<8.23.2",
+        ),
+        "GHSA-w7p6-25gg-jppr": (
+            ">=5.0.0,<5.2.9",
+            ">=6.0.0,<6.2.8",
+            ">=7.0.0,<7.5.15",
+            ">=8.0.0,<8.23.2",
+        ),
+    },
+}
+DEPSEC_2_GLOB_FLOOR = Version("15.0.14")
 DEPSEC_2_FRONTEND_OWNERS = {
     "glob": "overrides",
     "i18next": "dependencies",
@@ -5546,8 +5597,13 @@ def _assert_depsec_2_npm_surfaces(surfaces: dict[str, dict]) -> None:
 
     assert manifests and materials, "DEPSEC-2 requires nonempty manifest and lock inventories"
     selectors: set[str] = set()
-    for target, advisories in DEPSEC_2_RANGES.items():
-        ranges = tuple(SpecifierSet(raw) for values in advisories.values() for raw in values)
+    for target in sorted(DEPSEC_2_RANGES.keys() | NPM_20261231_RANGES.keys()):
+        ranges = tuple(
+            SpecifierSet(raw)
+            for inventory in (DEPSEC_2_RANGES.get(target, {}), NPM_20261231_RANGES.get(target, {}))
+            for values in inventory.values()
+            for raw in values
+        )
         owners = {
             (relative, *path): value
             for relative, document in manifests.items()
@@ -5590,7 +5646,16 @@ def _assert_depsec_2_npm_surfaces(surfaces: dict[str, dict]) -> None:
                     selector = _normalized_npm_registry_spec(value)
                     assert selector is not None, f"{relative}:{path}: invalid {target} selector"
                     selectors.add(selector)
-            entries = _discover_frontend_target_lock_entries(material.packages, target=target)
+            # The shared parser identifies both components of a scoped npm name.
+            if target.startswith("@"):
+                entries = _find_lock_occurrences(surfaces[relative], target=target)
+                for path, entry in entries.items():
+                    assert (
+                        _lock_path_package_identity(path) == target
+                        and entry.get("name", target) == target
+                    ), f"{relative}:{path}: {target} alias/noncanonical installed path"
+            else:
+                entries = _discover_frontend_target_lock_entries(material.packages, target=target)
             _assert_occurrences_outside_ranges(
                 surface=relative,
                 target=target,
@@ -5603,7 +5668,7 @@ def _assert_depsec_2_npm_surfaces(surfaces: dict[str, dict]) -> None:
                 if path not in material.parent_owned:
                     _assert_sha512_integrity(value=entry.get("integrity"), source=source)
                 if target == "glob":
-                    # The operator's glob floor also excludes 14.0.6 and 14.0.7.
+                    # The floor also excludes old branches outside individual advisory ranges.
                     version = _parse_version(value=entry["version"], source=source)
                     assert version >= DEPSEC_2_GLOB_FLOOR, f"{source}: below glob floor"
                 if relative == "frontend/package-lock.json" and owners:
@@ -5620,6 +5685,48 @@ def _assert_depsec_2_npm_surfaces(surfaces: dict[str, dict]) -> None:
     _assert_npm_virtual_lock_graphs(surfaces=surfaces)
 
 
+@pytest.mark.parametrize(
+    ("target", "advisory", "first", "last", "fixed"),
+    (
+        ("glob", "GHSA-w4g8-mp59-hhc3", "9.2.0", "15.0.13", "15.0.14"),
+        ("minimatch", "GHSA-69rp-mmxg-f33g", "11.0.0", "11.0.22", "11.0.23"),
+        ("@isaacs/nonrecursive-glob-match", "GHSA-69rp-mmxg-f33g", "1.0.1", "1.1.10", "1.1.11"),
+        ("minimatch", "GHSA-x3pc-7mcg-p4r2", "11.0.8", "11.0.13", "11.0.14"),
+        ("ws", "GHSA-8862-65x6-997w", "2.0.0", "5.2.9", "5.2.10"),
+        ("ws", "GHSA-8862-65x6-997w", "6.0.0", "6.2.8", "6.2.9"),
+        ("ws", "GHSA-8862-65x6-997w", "7.0.0", "7.5.15", "7.5.16"),
+        ("ws", "GHSA-8862-65x6-997w", "8.0.0", "8.23.3", "8.23.4"),
+        ("ws", "GHSA-25qv-j4h4-x525", "2.0.0", "5.2.9", "5.2.10"),
+        ("ws", "GHSA-25qv-j4h4-x525", "6.0.0", "6.2.8", "6.2.9"),
+        ("ws", "GHSA-25qv-j4h4-x525", "7.0.0", "7.5.15", "7.5.16"),
+        ("ws", "GHSA-25qv-j4h4-x525", "8.0.0", "8.23.3", "8.23.4"),
+        ("glob", "GHSA-c2rc-mfgr-7g6v", "14.0.0", "14.0.8", "14.0.9"),
+        ("glob", "GHSA-c2rc-mfgr-7g6v", "15.0.0", "15.0.2", "15.0.3"),
+        ("glob", "GHSA-hp5p-9wvv-f553", "14.0.6", "14.0.7", "14.0.8"),
+        ("glob", "GHSA-hp5p-9wvv-f553", "15.0.0", "15.0.0", "15.0.1"),
+        ("glob", "GHSA-ph72-6qx5-m2gq", "10.4.0", "15.0.4", "15.0.5"),
+        ("minimatch", "GHSA-p9q2-3w37-w9wr", "11.0.0", "11.0.24", "11.0.25"),
+        ("minimatch", "GHSA-49wm-jrhm-7jr8", "11.0.3", "11.0.11", "11.0.12"),
+        ("minimatch", "GHSA-2mvf-44v5-7m6v", "11.0.6", "11.0.10", "11.0.11"),
+        ("ws", "GHSA-rx28-c24h-x234", "0.0.0", "5.2.8", "5.2.9"),
+        ("ws", "GHSA-rx28-c24h-x234", "6.0.0", "6.2.7", "6.2.8"),
+        ("ws", "GHSA-rx28-c24h-x234", "7.0.0", "7.5.14", "7.5.15"),
+        ("ws", "GHSA-rx28-c24h-x234", "8.0.0", "8.23.1", "8.23.2"),
+        ("ws", "GHSA-w7p6-25gg-jppr", "5.0.0", "5.2.8", "5.2.9"),
+        ("ws", "GHSA-w7p6-25gg-jppr", "6.0.0", "6.2.7", "6.2.8"),
+        ("ws", "GHSA-w7p6-25gg-jppr", "7.0.0", "7.5.14", "7.5.15"),
+        ("ws", "GHSA-w7p6-25gg-jppr", "8.0.0", "8.23.1", "8.23.2"),
+    ),
+)
+def test_npm_december_31_advisory_boundaries(
+    target: str, advisory: str, first: str, last: str, fixed: str
+) -> None:
+    """Check each advisory independently, even when two reports cover the same versions."""
+    ranges = [SpecifierSet(interval) for interval in NPM_20261231_RANGES[target][advisory]]
+    assert any(Version(first) in span and Version(last) in span for span in ranges)
+    assert all(Version(fixed) not in span for span in ranges)
+
+
 def test_depsec_2_all_tracked_npm_occurrences() -> None:
     _assert_depsec_2_npm_surfaces(_load_tracked_npm_surfaces())
 
@@ -5632,7 +5739,7 @@ def depsec_2_native_graph() -> dict[str, dict]:
         "version": "1.0.0",
         "dependencies": {"fixture": "1.0.0", "i18next": "26.3.4"},
         "devDependencies": {"vite": "8.1.7"},
-        "overrides": {"glob": "14.0.8", "minimatch": "11.0.10", "ws": "8.23.0"},
+        "overrides": {"glob": "15.0.20", "minimatch": "11.0.31", "ws": "8.23.4"},
     }
     root = {"name": "root-fixture", "version": "1.0.0", "dependencies": {"fixture": "1.0.0"}}
     parent = _transitive_npm_entry(target="fixture", version="1.0.0")
@@ -5716,8 +5823,13 @@ def test_depsec_2_rejects_invalid_selector_alongside_valid_request(
     (
         ("cross-spawn", "7.0.6"),
         ("glob", "14.0.2"),
+        ("glob", "14.0.7"),
+        ("glob", "14.0.8"),
+        ("glob", "15.0.4"),
         ("i18next", "25.10.10"),
         ("minimatch", "11.0.8"),
+        ("minimatch", "11.0.10"),
+        ("minimatch", "11.0.24"),
         ("parse5", "7.0.0"),
         ("parse5", "8.0.1"),
         ("parse5", "8.1.0"),
@@ -5726,6 +5838,8 @@ def test_depsec_2_rejects_invalid_selector_alongside_valid_request(
         ("vite", "8.1.6"),
         ("vite", "8.3.6"),
         ("ws", "8.21.0"),
+        ("ws", "8.23.0"),
+        ("ws", "8.23.1"),
     ),
 )
 def test_depsec_2_rejects_affected_occurrence(
@@ -5787,9 +5901,9 @@ def test_depsec_2_rejects_missing_or_untrusted_material(
     elif case == "integrity":
         nested["integrity"] = "sha256-abc"
     elif case == "override":
-        surfaces["frontend/package.json"]["overrides"]["glob"] = "14.0.9"
+        surfaces["frontend/package.json"]["overrides"]["glob"] = "15.0.14"
     else:
-        entries["node_modules/glob"] = _transitive_npm_entry(target="glob", version="14.0.7")
+        entries["node_modules/glob"] = _transitive_npm_entry(target="glob", version="8.1.0")
     with pytest.raises(AssertionError, match=message):
         _assert_depsec_2_npm_surfaces(surfaces)
 
@@ -5867,6 +5981,40 @@ def test_depsec_2_accepts_removal_but_rejects_dangling_peer(
         _assert_depsec_2_npm_surfaces(surfaces)
 
 
+def test_npm_december_31_checks_transitive_scoped_dependency(
+    depsec_2_native_graph: dict[str, dict],
+) -> None:
+    surfaces = deepcopy(depsec_2_native_graph)
+    entries = surfaces["frontend/package-lock.json"]["packages"]
+    target = "@isaacs/nonrecursive-glob-match"
+    path = f"node_modules/{target}"
+    entries["node_modules/minimatch"]["dependencies"] = {target: "^1.0.1"}
+    for version in ("1.1.14", "1.1.10"):
+        entries[path] = {
+            **_transitive_npm_entry(target=target, version=version),
+            "resolved": f"https://registry.npmjs.org/{target}/-/nonrecursive-glob-match-{version}.tgz",
+        }
+        if version == "1.1.14":
+            _assert_depsec_2_npm_surfaces(surfaces)
+        else:
+            with pytest.raises(AssertionError, match="remains inside a reconciled affected range"):
+                _assert_depsec_2_npm_surfaces(surfaces)
+
+
+@pytest.mark.parametrize(("target", "old"), (("minimatch", "11.0.10"), ("ws", "8.23.0")))
+def test_npm_december_31_rejects_affected_unused_overrides(
+    depsec_2_native_graph: dict[str, dict], target: str, old: str
+) -> None:
+    surfaces = deepcopy(depsec_2_native_graph)
+    entries = surfaces["frontend/package-lock.json"]["packages"]
+    del entries["node_modules/fixture"]["dependencies"][target]
+    del entries[f"node_modules/{target}"]
+    _assert_depsec_2_npm_surfaces(surfaces)
+    surfaces["frontend/package.json"]["overrides"][target] = old
+    with pytest.raises(AssertionError, match="remains inside a reconciled affected range"):
+        _assert_depsec_2_npm_surfaces(surfaces)
+
+
 def test_depsec_2_checks_dormant_glob_override_and_allows_removal(
     depsec_2_native_graph: dict[str, dict],
 ) -> None:
@@ -5883,8 +6031,8 @@ def test_depsec_2_checks_dormant_glob_override_and_allows_removal(
     del overrides["glob"]
     _assert_depsec_2_npm_surfaces(surfaces)
 
-    entries["node_modules/fixture"]["dependencies"]["glob"] = "^14.0.0"
-    entries["node_modules/glob"] = _transitive_npm_entry(target="glob", version="14.0.8")
+    entries["node_modules/fixture"]["dependencies"]["glob"] = "^15.0.0"
+    entries["node_modules/glob"] = _transitive_npm_entry(target="glob", version="15.0.20")
     _assert_depsec_2_npm_surfaces(surfaces)
 
 
@@ -7042,7 +7190,7 @@ def test_redocly_existing_transition_on_complete_synthetic_payload(
     minimatch = frontend / "node_modules/minimatch"
     minimatch.mkdir()
     (minimatch / "package.json").write_text(
-        '{"name":"minimatch","version":"11.0.10","main":"index.cjs"}'
+        '{"name":"minimatch","version":"11.0.31","main":"index.cjs"}'
     )
     (minimatch / "index.cjs").write_text(
         "require('node:fs').writeFileSync(require('node:path').join(__dirname, 'executed'), 'yes'); exports.minimatch = () => true;\n"
@@ -7059,8 +7207,8 @@ def test_redocly_existing_transition_on_complete_synthetic_payload(
                 "integrity": integrity,
             },
             "node_modules/minimatch": {
-                "version": "11.0.10",
-                "resolved": "https://registry.npmjs.org/minimatch/-/minimatch-11.0.10.tgz",
+                "version": "11.0.31",
+                "resolved": "https://registry.npmjs.org/minimatch/-/minimatch-11.0.31.tgz",
                 "integrity": integrity,
             },
         },
@@ -7094,7 +7242,7 @@ def test_redocly_existing_transition_on_complete_synthetic_payload(
         }
     elif case == "alias":
         (minimatch / "package.json").write_text(
-            '{"name":"other","version":"11.0.10","main":"index.cjs"}'
+            '{"name":"other","version":"11.0.31","main":"index.cjs"}'
         )
     elif case == "wrong-export":
         (minimatch / "index.cjs").write_text("module.exports = () => true;")

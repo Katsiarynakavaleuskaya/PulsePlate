@@ -8,11 +8,12 @@ from __future__ import annotations
 
 import json
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Callable
 import unicodedata
 
 from core.i18n import Language, t
+from core.insight.fitchef_output_safety import has_unsafe_output
 from core.insight.philosophy_validator import validate_llm_output
 
 _MAX_MESSAGE_LENGTH = 1200
@@ -93,6 +94,9 @@ _HIGH_DISTRESS_HOMOGLYPHS = str.maketrans(
         "＇": "'",
     }
 )
+_OUTPUT_CONFUSABLES = _HIGH_DISTRESS_HOMOGLYPHS | str.maketrans(
+    {"н": "h", "һ": "h", "ӏ": "l", "ı": "i", "κ": "k", "ο": "o", "ι": "i", "α": "a"}
+)
 _DISTORTION_LABEL_ALIASES: dict[str, str] = {
     "all_or_nothing_thinking": "all_or_nothing_thinking",
     "all or nothing thinking": "all_or_nothing_thinking",
@@ -123,6 +127,18 @@ class FitChefDistortionDraft:
     next_small_action: str
     warnings: list[str]
 
+    @property
+    def visible_texts(self) -> tuple[str, ...]:
+        """Return normalized prose in response order."""
+
+        return (
+            self.why_it_matches,
+            *self.evidence_for,
+            *self.evidence_against,
+            self.balanced_reframe,
+            self.next_small_action,
+        )
+
 
 @dataclass(frozen=True)
 class FitChefIdentityLoopDraft:
@@ -136,6 +152,20 @@ class FitChefIdentityLoopDraft:
     replacement_action: str
     repair_if_slip: str
     warnings: list[str]
+
+    @property
+    def visible_texts(self) -> tuple[str, ...]:
+        """Include both the nested loop and the three top-level fields."""
+
+        return (
+            self.belief,
+            self.behavior,
+            self.short_term_reward,
+            self.long_term_cost,
+            self.identity_shift_statement,
+            self.replacement_action,
+            self.repair_if_slip,
+        )
 
 
 @dataclass(frozen=True)
@@ -516,29 +546,7 @@ def prepare_distortion_simulator_draft(
     if not next_small_action:
         next_small_action = _fallback_next_small_action(goal=goal, lang=lang)
 
-    if not _structured_texts_are_safe(
-        why_it_matches,
-        *evidence_for,
-        *evidence_against,
-        balanced_reframe,
-        next_small_action,
-    ):
-        warnings.append("wellness_language_rewritten")
-        return _fallback_distortion_draft(
-            situation=situation,
-            automatic_thought=automatic_thought,
-            emotion=emotion,
-            goal=goal,
-            lang=lang,
-            warnings=warnings,
-        )
-
-    if not labels:
-        why_it_matches = _build_distortion_reason(
-            labels=labels, automatic_thought=automatic_thought, lang=lang
-        )
-
-    return FitChefDistortionDraft(
+    draft = FitChefDistortionDraft(
         distortion_labels=labels,
         why_it_matches=why_it_matches,
         evidence_for=evidence_for,
@@ -546,6 +554,25 @@ def prepare_distortion_simulator_draft(
         balanced_reframe=balanced_reframe,
         next_small_action=next_small_action,
         warnings=warnings,
+    )
+    # Check the supplied explanation even when an unsupported label will replace it.
+    if _structured_texts_are_safe(*draft.visible_texts):
+        if labels:
+            return draft
+        neutral = _build_distortion_reason(
+            labels=labels, automatic_thought=automatic_thought, lang=lang
+        )
+        draft = replace(draft, why_it_matches=neutral)
+        if _structured_texts_are_safe(*draft.visible_texts):
+            return draft
+
+    return _fallback_distortion_draft(
+        situation=situation,
+        automatic_thought=automatic_thought,
+        emotion=emotion,
+        goal=goal,
+        lang=lang,
+        warnings=["wellness_language_rewritten"],
     )
 
 
@@ -574,57 +601,50 @@ def prepare_identity_loop_mapper_draft(
 
     identity_loop = payload.get("identity_loop")
     identity_loop_payload = identity_loop if isinstance(identity_loop, dict) else {}
-    belief = _normalize_structured_string(identity_loop_payload.get("belief"))
-    behavior = _normalize_structured_string(identity_loop_payload.get("behavior"))
-    short_term_reward = _normalize_structured_string(identity_loop_payload.get("short_term_reward"))
-    long_term_cost = _normalize_structured_string(identity_loop_payload.get("long_term_cost"))
-    identity_shift_statement = _normalize_structured_string(payload.get("identity_shift_statement"))
-    replacement_action = _normalize_structured_string(payload.get("replacement_action"))
-    repair_if_slip = _normalize_structured_string(payload.get("repair_if_slip"))
+    draft = FitChefIdentityLoopDraft(
+        belief=_normalize_structured_string(identity_loop_payload.get("belief")),
+        behavior=_normalize_structured_string(identity_loop_payload.get("behavior")),
+        short_term_reward=_normalize_structured_string(
+            identity_loop_payload.get("short_term_reward")
+        ),
+        long_term_cost=_normalize_structured_string(identity_loop_payload.get("long_term_cost")),
+        identity_shift_statement=_normalize_structured_string(
+            payload.get("identity_shift_statement")
+        ),
+        replacement_action=_normalize_structured_string(payload.get("replacement_action")),
+        repair_if_slip=_normalize_structured_string(payload.get("repair_if_slip")),
+        warnings=warnings,
+    )
+    complete = all(draft.visible_texts)
+    if complete:
+        if _structured_texts_are_safe(*draft.visible_texts):
+            return draft
+        warnings.append("wellness_language_rewritten")
 
     fallback = _fallback_identity_loop_draft(
         goal=goal,
         recent_pattern=recent_pattern,
         self_talk=self_talk,
         trigger_context=trigger_context,
-        warnings=[],
-    )
-    belief = belief or fallback.belief
-    behavior = behavior or fallback.behavior
-    short_term_reward = short_term_reward or fallback.short_term_reward
-    long_term_cost = long_term_cost or fallback.long_term_cost
-    identity_shift_statement = identity_shift_statement or fallback.identity_shift_statement
-    replacement_action = replacement_action or fallback.replacement_action
-    repair_if_slip = repair_if_slip or fallback.repair_if_slip
-
-    if not _structured_texts_are_safe(
-        belief,
-        behavior,
-        short_term_reward,
-        long_term_cost,
-        identity_shift_statement,
-        replacement_action,
-        repair_if_slip,
-    ):
-        warnings.append("wellness_language_rewritten")
-        return _fallback_identity_loop_draft(
-            goal=goal,
-            recent_pattern=recent_pattern,
-            self_talk=self_talk,
-            trigger_context=trigger_context,
-            warnings=warnings,
-        )
-
-    return FitChefIdentityLoopDraft(
-        belief=belief,
-        behavior=behavior,
-        short_term_reward=short_term_reward,
-        long_term_cost=long_term_cost,
-        identity_shift_statement=identity_shift_statement,
-        replacement_action=replacement_action,
-        repair_if_slip=repair_if_slip,
         warnings=warnings,
     )
+    if complete:
+        return fallback
+
+    filled = FitChefIdentityLoopDraft(
+        belief=draft.belief or fallback.belief,
+        behavior=draft.behavior or fallback.behavior,
+        short_term_reward=draft.short_term_reward or fallback.short_term_reward,
+        long_term_cost=draft.long_term_cost or fallback.long_term_cost,
+        identity_shift_statement=draft.identity_shift_statement
+        or fallback.identity_shift_statement,
+        replacement_action=draft.replacement_action or fallback.replacement_action,
+        repair_if_slip=draft.repair_if_slip or fallback.repair_if_slip,
+        warnings=warnings,
+    )
+    if not _structured_texts_are_safe(*filled.visible_texts):
+        return replace(fallback, warnings=["wellness_language_rewritten"])
+    return filled
 
 
 def _prepare_fitchef_draft(
@@ -961,7 +981,7 @@ def _fallback_distortion_draft(
     """Return a safe deterministic fallback for the distortion simulator."""
 
     labels = _infer_distortion_labels(automatic_thought)
-    return FitChefDistortionDraft(
+    draft = FitChefDistortionDraft(
         distortion_labels=labels,
         why_it_matches=_build_distortion_reason(
             labels=labels, automatic_thought=automatic_thought, lang=lang
@@ -976,6 +996,8 @@ def _fallback_distortion_draft(
         next_small_action=_fallback_next_small_action(goal=goal, lang=lang),
         warnings=warnings,
     )
+    _require_safe_fallback(draft.visible_texts)
+    return draft
 
 
 def _fallback_identity_loop_draft(
@@ -992,16 +1014,14 @@ def _fallback_identity_loop_draft(
     trigger_phrase = (
         "when the same trigger shows up" if trigger_context else "when planning gets hard"
     )
-    goal_phrase = goal.strip() or "the current wellness goal"
-    replacement_action = (
-        f"Choose one small planning step in the next 24 hours that supports {goal_phrase}."
-    )
-    if not _structured_texts_are_safe(replacement_action):
-        replacement_action = (
-            "Choose one small planning step in the next 24 hours that supports "
-            "the current wellness goal."
-        )
-    return FitChefIdentityLoopDraft(
+    prefix = "Choose one small planning step in the next 24 hours that supports "
+    replacement_action = f"{prefix}the current wellness goal."
+    goal_phrase = goal.strip()
+    if goal_phrase and _structured_texts_are_safe(goal_phrase):
+        personalized = f"{prefix}{goal_phrase}."
+        if _structured_texts_are_safe(personalized):
+            replacement_action = personalized
+    draft = FitChefIdentityLoopDraft(
         belief="One difficult planning moment can feel like proof that the whole routine is broken.",
         behavior=f"The pattern is to step back from meal planning {trigger_phrase}.",
         short_term_reward="Stepping back lowers pressure for a moment.",
@@ -1015,9 +1035,25 @@ def _fallback_identity_loop_draft(
         ),
         warnings=warnings,
     )
+    _require_safe_fallback(draft.visible_texts)
+    return draft
+
+
+def _require_safe_fallback(values: tuple[str, ...]) -> None:
+    """The shared runtime maps this fixed error to the scenario's existing 503."""
+
+    if not _structured_texts_are_safe(*values):
+        raise ValueError("FitChef structured fallback unavailable")
 
 
 def _structured_texts_are_safe(*values: str) -> bool:
-    """Return True when all structured strings pass the wellness-safe validator."""
+    """Check final prose without changing the shared input or wellness policies."""
 
-    return all(validate_llm_output(value, domain="fitchef_mascot").ok for value in values if value)
+    return (
+        bool(values)
+        and all(value.strip() and not re.search(r"[\ud800-\udfff]", value) for value in values)
+        and not has_unsafe_output(
+            values, confusables=_OUTPUT_CONFUSABLES, high_distress=has_high_distress_boundary
+        )
+        and all(validate_llm_output(value, domain="fitchef_mascot").ok for value in values)
+    )

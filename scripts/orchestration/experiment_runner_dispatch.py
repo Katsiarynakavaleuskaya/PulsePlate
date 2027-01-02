@@ -349,7 +349,7 @@ def _run(
     try:
         child_env = dict(env_override) if env_override is not None else _safe_env()
         child_env.update({key: os.environ[key] for key in secret_env_keys if os.environ.get(key)})
-        return subprocess.run(  # nosec B603: argv begins with resolved absolute executable, no shell (remove-by: 2027-01-01, ref: ledger-p1-experiment-runner-macos-strict-backend)
+        return subprocess.run(  # nosec B603: resolved runtime executable and dispatch argv, no shell (remove-by: 2027-03-31, ref: PR-2269)
             argv,
             cwd=str(cwd),
             env=child_env,

@@ -21,7 +21,7 @@ import math
 from pathlib import Path
 import sys
 from types import MappingProxyType, SimpleNamespace
-from typing import Any, cast
+from typing import Any, TypedDict, cast
 from unittest.mock import Mock, patch
 
 from fastapi import FastAPI
@@ -94,6 +94,7 @@ from core.targets import (
     calculate_bmr,
     calculate_tdee,
 )
+from tests.helpers.fast_update_stubs import make_common_foods_envelope
 
 
 def _registered_paths(app: FastAPI) -> list[str]:
@@ -272,12 +273,29 @@ def _food_item(name: str, nutrients: dict[str, float]) -> FoodItem:
     )
 
 
+class _VerifiedCacheRow(TypedDict):
+    """Complete fixture before an individual cache field is corrupted."""
+
+    name: str
+    nutrients_per_100g: dict[str, float]
+    cost_per_100g: float
+    tags: list[str]
+    availability_regions: list[str]
+    source: str
+    source_id: str
+    category: str | None
+    nutrition_inputs: list[dict[str, object]]
+    nutrition_provenance: dict[str, str]
+    nutrition_nutrient_confidence: dict[str, float]
+    nutrition_confidence: float
+
+
 def _verified_cache_row(
     *,
-    name: str = "Lentils",
-    source_id: str = "lentils-1",
+    name: str = "Spinach",
+    source_id: str = "168462",
     iron_mg: float = 3.3,
-) -> dict[str, object]:
+) -> _VerifiedCacheRow:
     nutrients = {
         "protein_g": 9.0,
         "fat_g": 0.4,
@@ -302,18 +320,21 @@ def _verified_cache_row(
         "cost_per_100g": 1.0,
         "tags": ["VEG"],
         "availability_regions": ["BY"],
-        "source": "fixture",
+        "category": None,
+        "source": "USDA FoodData Central",
         "source_id": source_id,
         "nutrition_inputs": [
             {
-                "source": "estimate",
+                "source": "usda",
                 "record_id": source_id,
+                "version_ref": "2019-04-01",
+                "raw_payload": {"data_type": "SR Legacy"},
                 "nutrients": deepcopy(nutrients),
             }
         ],
-        "nutrition_provenance": {nutrient: "estimate" for nutrient in nutrients},
-        "nutrition_nutrient_confidence": {nutrient: 0.4 for nutrient in nutrients},
-        "nutrition_confidence": 0.4,
+        "nutrition_provenance": {nutrient: "usda" for nutrient in nutrients},
+        "nutrition_nutrient_confidence": {nutrient: 0.7 for nutrient in nutrients},
+        "nutrition_confidence": 0.7,
     }
 
 
@@ -1641,23 +1662,25 @@ class TestTC209VIPDiffCoverage:
         monkeypatch.setattr(unified_db_module, "_unified_db_instance", instance)
         cache_file = cache_dir / "common_foods.json"
         valid_row = _verified_cache_row()
-        cache_file.write_text(json.dumps({"lentils": valid_row}), encoding="utf-8")
+        cache_file.write_text(
+            json.dumps(make_common_foods_envelope(spinach=valid_row)), encoding="utf-8"
+        )
         caplog.clear()
         first = unified_db_module.get_cached_common_foods_snapshot()
-        first["lentils"].nutrients_per_100g["iron_mg"] = 999.0
+        first["spinach"].nutrients_per_100g["iron_mg"] = 999.0
         second = unified_db_module.get_cached_common_foods_snapshot()
-        assert second["lentils"].nutrients_per_100g["iron_mg"] == 3.3
-        assert first["lentils"] is not second["lentils"]
+        assert second["spinach"].nutrients_per_100g["iron_mg"] == 3.3
+        assert first["spinach"] is not second["spinach"]
         assert caplog.records == []
 
         exact_name = " " + ("n" * 498) + " "
         exact_name_row = {**valid_row, "name": exact_name}
         cache_file.write_text(
-            json.dumps({"bounded-name": exact_name_row}),
+            json.dumps(make_common_foods_envelope(spinach=exact_name_row)),
             encoding="utf-8",
         )
         exact_name_snapshot = unified_db_module.get_cached_common_foods_snapshot()
-        assert exact_name_snapshot["bounded-name"].name == exact_name
+        assert exact_name_snapshot["spinach"].name == exact_name
 
         class _NameSubclass(str):
             pass
@@ -1667,12 +1690,9 @@ class TestTC209VIPDiffCoverage:
             caplog.clear()
             with monkeypatch.context() as name_guard:
                 name_guard.setattr(
-                    unified_db_module.json,
-                    "loads",
-                    lambda _text, row=invalid_name_row: {
-                        "valid": valid_row,
-                        "invalid": row,
-                    },
+                    unified_db_module,
+                    "_load_common_foods_json",
+                    lambda _file, row=invalid_name_row: make_common_foods_envelope(spinach=row),
                 )
                 name_guard.setattr(
                     unified_db_module,
@@ -1680,10 +1700,12 @@ class TestTC209VIPDiffCoverage:
                     Mock(side_effect=AssertionError("provider fallback must not run")),
                 )
                 assert unified_db_module.get_cached_common_foods_snapshot() == {}
-            assert "item_name_invalid" in caplog.text
+            assert "cache_unreadable_or_invalid_snapshot" in caplog.text
             assert str(invalid_name) not in caplog.text
 
-        cache_file.write_text(json.dumps({"lentils": valid_row}), encoding="utf-8")
+        cache_file.write_text(
+            json.dumps(make_common_foods_envelope(spinach=valid_row)), encoding="utf-8"
+        )
 
         deficient_plan = _canonical_plan(_complete_evidence({"iron_mg": 0.0}))
         with patch(
@@ -1697,15 +1719,17 @@ class TestTC209VIPDiffCoverage:
         assert repaired_from_verified_cache != deficient_plan
         assert (
             repaired_from_verified_cache.daily_menus[0].meals[0]["ingredients"][-1]["name"]
-            == "Lentils"
+            == "Spinach"
         )
 
         cache_file.write_text("{}", encoding="utf-8")
         caplog.clear()
         assert unified_db_module.get_cached_common_foods_snapshot() == {}
-        assert caplog.records == []
+        assert "cache_unreadable_or_invalid_snapshot" in caplog.text
 
-        cache_file.write_text(json.dumps({"lentils": valid_row}), encoding="utf-8")
+        cache_file.write_text(
+            json.dumps(make_common_foods_envelope(spinach=valid_row)), encoding="utf-8"
+        )
 
         def _raise_unreadable(
             _path: Path,
@@ -1716,7 +1740,7 @@ class TestTC209VIPDiffCoverage:
             raise OSError("secret-exception-value")
 
         with monkeypatch.context() as unreadable_cache:
-            unreadable_cache.setattr(Path, "read_text", _raise_unreadable)
+            unreadable_cache.setattr(unified_db_module, "_read_cache_document", _raise_unreadable)
             assert unified_db_module.get_cached_common_foods_snapshot() == {}
 
         legacy_row = {
@@ -1740,20 +1764,25 @@ class TestTC209VIPDiffCoverage:
         extra_provenance = deepcopy(valid_row)
         extra_provenance["nutrition_provenance"]["unpublished_mg"] = "fixture"
         raw_coverage_missing = deepcopy(valid_row)
-        raw_coverage_missing["nutrition_inputs"][0]["nutrients"].pop("iron_mg")
+        incomplete_nutrients = raw_coverage_missing["nutrition_inputs"][0]["nutrients"]
+        assert isinstance(incomplete_nutrients, dict)
+        assert incomplete_nutrients["iron_mg"] == 3.3
+        del incomplete_nutrients["iron_mg"]
         raw_value_mismatch = deepcopy(valid_row)
-        raw_value_mismatch["nutrition_inputs"][0]["nutrients"]["iron_mg"] = 9.9
+        mismatched_nutrients = raw_value_mismatch["nutrition_inputs"][0]["nutrients"]
+        assert isinstance(mismatched_nutrients, dict)
+        mismatched_nutrients["iron_mg"] = 9.9
         raw_source_mismatch = deepcopy(valid_row)
-        raw_source_mismatch["nutrition_inputs"][0]["source"] = "usda"
+        raw_source_mismatch["nutrition_inputs"][0]["source"] = "off"
         stored_provenance_mismatch = deepcopy(valid_row)
         stored_provenance_mismatch["nutrition_provenance"] = {
-            nutrient: "usda" for nutrient in stored_provenance_mismatch["nutrients_per_100g"]
+            nutrient: "estimate" for nutrient in stored_provenance_mismatch["nutrients_per_100g"]
         }
         stored_confidence_mismatch = deepcopy(valid_row)
         stored_confidence_mismatch["nutrition_nutrient_confidence"] = {
-            nutrient: 0.7 for nutrient in stored_confidence_mismatch["nutrients_per_100g"]
+            nutrient: 0.4 for nutrient in stored_confidence_mismatch["nutrients_per_100g"]
         }
-        stored_overall_mismatch = {**valid_row, "nutrition_confidence": 0.7}
+        stored_overall_mismatch = {**valid_row, "nutrition_confidence": 0.4}
         invalid_rows: list[object] = [
             ["not-an-object"],
             legacy_row,
@@ -1800,11 +1829,14 @@ class TestTC209VIPDiffCoverage:
             "not-json",
             json.dumps([]),
             json.dumps({"": valid_row}),
-            *(json.dumps({"lentils": row}) for row in invalid_rows),
+            *(json.dumps(make_common_foods_envelope(spinach=row)) for row in invalid_rows),
         ]
         for invalid_payload in invalid_payloads:
             cache_file.write_text(invalid_payload, encoding="utf-8")
+            count_before = len(caplog.records)
             assert unified_db_module.get_cached_common_foods_snapshot() == {}
+            assert len(caplog.records) == count_before + 1
+            assert "cache_unreadable_or_invalid_snapshot" in caplog.records[-1].getMessage()
 
         cache_file.unlink()
         assert unified_db_module.get_cached_common_foods_snapshot() == {}
@@ -1816,30 +1848,14 @@ class TestTC209VIPDiffCoverage:
             for record in caplog.records
             if record.name == "core.food_apis.unified_db" and "reason=" in record.getMessage()
         }
-        assert {
+        assert reason_codes == {
             "instance_unconfigured",
             "cache_file_missing",
-            "cache_unreadable_or_invalid_json",
-            "payload_not_object",
-            "entry_identity_or_shape_invalid",
-            "item_name_invalid",
-            "item_identity_invalid",
-            "nutrition_inputs_missing_or_invalid",
-            "nutrition_input_source_invalid",
-            "nutrition_input_nutrients_missing_or_invalid",
-            "nutrition_input_coverage_invalid",
-            "nutrition_provenance_coverage_invalid",
-            "nutrient_confidence_coverage_invalid",
-            "nutrient_confidence_range_invalid",
-            "overall_confidence_invalid",
-            "resolved_nutrients_mismatch",
-            "resolved_provenance_mismatch",
-            "resolved_nutrient_confidence_mismatch",
-            "resolved_overall_confidence_mismatch",
-        } <= reason_codes
+            "cache_unreadable_or_invalid_snapshot",
+        }
         diagnostic_text = caplog.text
         assert str(cache_file) not in diagnostic_text
-        assert "lentils" not in diagnostic_text.lower()
+        assert "spinach" not in diagnostic_text.lower()
         assert "not-json" not in diagnostic_text
         assert "missing required fields" not in diagnostic_text
         assert "secret-exception-value" not in diagnostic_text
@@ -1933,43 +1949,39 @@ class TestTC209VIPDiffCoverage:
         cache_dir = tmp_path / "cache"
         cache_dir.mkdir()
         cache_file = cache_dir / "common_foods.json"
-        old_payload = {"old": _verified_cache_row(name="Old food", source_id="old-1")}
-        new_payload = {
-            "new": _verified_cache_row(
-                name="New food",
-                source_id="new-1",
-                iron_mg=4.4,
-            )
-        }
+        old_payload = make_common_foods_envelope(spinach=_verified_cache_row(name="Old food"))
+        new_payload = make_common_foods_envelope(
+            spinach=_verified_cache_row(name="New food", iron_mg=4.4)
+        )
         cache_file.write_text(json.dumps(old_payload), encoding="utf-8")
+        old_bytes = cache_file.read_bytes()
         instance = cast(UnifiedFoodDatabase, SimpleNamespace(cache_dir=cache_dir))
         monkeypatch.setattr(unified_db_module, "_unified_db_instance", instance)
         real_replace = unified_db_module.os.replace
         observed: dict[str, object] = {}
 
-        def _inspect_replace(source: object, destination: object) -> None:
-            observed["before"] = {
-                key: item.name
+        def _snapshot_items() -> dict[str, object]:
+            return {
+                key: asdict(item)
                 for key, item in unified_db_module.get_cached_common_foods_snapshot().items()
             }
-            observed["temp"] = json.loads(Path(source).read_text(encoding="utf-8"))
+
+        def _inspect_replace(source: Path, destination: Path) -> None:
+            assert source.parent == destination.parent == cache_dir
+            assert destination == cache_file
+            observed["before"] = _snapshot_items()
+            observed["temp"] = json.loads(source.read_text(encoding="utf-8"))
             real_replace(source, destination)
 
         with monkeypatch.context() as successful_publish:
             successful_publish.setattr(unified_db_module.os, "replace", _inspect_replace)
-            assert unified_db_module._publish_common_foods_cache(cache_file, new_payload)
+            UnifiedFoodDatabase._publish_common_foods_envelope(cache_file, new_payload)
 
-        assert observed == {
-            "before": {"old": "Old food"},
-            "temp": new_payload,
-        }
-        assert {
-            key: item.name
-            for key, item in unified_db_module.get_cached_common_foods_snapshot().items()
-        } == {"new": "New food"}
-        assert list(cache_dir.glob(".common_foods.*.tmp")) == []
+        assert observed == {"before": old_payload["items"], "temp": new_payload}
+        assert _snapshot_items() == new_payload["items"]
+        assert list(cache_dir.glob(".common_foods.json.*.tmp")) == []
 
-        cache_file.write_text(json.dumps(old_payload), encoding="utf-8")
+        cache_file.write_bytes(old_bytes)
         caplog.clear()
 
         def _fail_replace(_source: object, _destination: object) -> None:
@@ -1977,14 +1989,16 @@ class TestTC209VIPDiffCoverage:
 
         with monkeypatch.context() as failed_publish:
             failed_publish.setattr(unified_db_module.os, "replace", _fail_replace)
-            assert not unified_db_module._publish_common_foods_cache(cache_file, new_payload)
+            with pytest.raises(
+                unified_db_module.CommonFoodsCacheAdmissionError,
+                match="^Common-food cache publication failed$",
+            ) as failure:
+                UnifiedFoodDatabase._publish_common_foods_envelope(cache_file, new_payload)
 
-        assert {
-            key: item.name
-            for key, item in unified_db_module.get_cached_common_foods_snapshot().items()
-        } == {"old": "Old food"}
-        assert list(cache_dir.glob(".common_foods.*.tmp")) == []
-        assert "Failed to publish common-food cache" in caplog.text
+        assert isinstance(failure.value.__cause__, OSError)
+        assert cache_file.read_bytes() == old_bytes
+        assert _snapshot_items() == old_payload["items"]
+        assert list(cache_dir.glob(".common_foods.json.*.tmp")) == []
         assert str(cache_file) not in caplog.text
         assert "secret-replace-error" not in caplog.text
         assert "Old food" not in caplog.text
@@ -1996,11 +2010,11 @@ class TestTC209VIPDiffCoverage:
         tmp_path: Path,
     ) -> None:
         usda_item = USDAFoodItem(
-            fdc_id=9001,
+            fdc_id=171477,
             description="Sparse USDA chicken",
             food_category="Poultry",
             nutrients_per_100g={"protein_g": 31.0, "kcal": 165.0},
-            data_type="Foundation",
+            data_type="SR Legacy",
             publication_date="2019-04-01",
         )
         usda_unified = UnifiedFoodItem.from_usda_item(usda_item)
@@ -2034,24 +2048,27 @@ class TestTC209VIPDiffCoverage:
         cache_dir = tmp_path / "cache"
         cache_dir.mkdir()
         cache_file = cache_dir / "common_foods.json"
-        serialized: dict[str, object] = {
-            "usda": asdict(usda_unified),
-            "off": asdict(off_unified),
-            "merged": asdict(merged),
-        }
-        assert unified_db_module._publish_common_foods_cache(cache_file, serialized)
+        payload = make_common_foods_envelope(chicken_breast=asdict(usda_unified))
+        UnifiedFoodDatabase._publish_common_foods_envelope(cache_file, payload)
         database = cast(UnifiedFoodDatabase, SimpleNamespace(cache_dir=cache_dir))
         monkeypatch.setattr(unified_db_module, "_unified_db_instance", database)
 
         snapshot = unified_db_module.get_cached_common_foods_snapshot()
-
-        assert set(snapshot) == {"usda", "off", "merged"}
-        assert snapshot["usda"].nutrients_per_100g == usda_unified.nutrients_per_100g
-        assert snapshot["off"].nutrients_per_100g == off_unified.nutrients_per_100g
-        assert snapshot["merged"].nutrients_per_100g == merged.nutrients_per_100g
-        assert snapshot["usda"].nutrition_inputs
-        assert snapshot["off"].nutrition_inputs
-        assert snapshot["merged"].nutrition_inputs
+        assert set(snapshot) == set(unified_db_module.COMMON_FOODS_MANIFEST)
+        assert snapshot["chicken_breast"] == usda_unified
+        assert snapshot["chicken_breast"].nutrition_inputs
+        prior_bytes = cache_file.read_bytes()
+        for ordinary_result in (off_unified, merged):
+            # Both rows remain serializable for ordinary search, never for strict snapshots.
+            serialized = json.dumps(asdict(ordinary_result))
+            restored = UnifiedFoodItem(**json.loads(serialized))
+            assert restored == ordinary_result
+            assert restored.nutrition_inputs
+            mixed = make_common_foods_envelope(chicken_breast=asdict(restored))
+            with pytest.raises(unified_db_module.CommonFoodsCacheAdmissionError):
+                UnifiedFoodDatabase._publish_common_foods_envelope(cache_file, mixed)
+            assert cache_file.read_bytes() == prior_bytes
+            assert unified_db_module.get_cached_common_foods_snapshot() == snapshot
 
     def test_common_food_database_build_uses_atomic_publisher(
         self,
@@ -2060,35 +2077,69 @@ class TestTC209VIPDiffCoverage:
     ) -> None:
         cache_dir = tmp_path / "cache"
         cache_dir.mkdir()
-        database = UnifiedFoodDatabase.__new__(UnifiedFoodDatabase)
-        database.cache_dir = cache_dir
-        search_calls = 0
-        verified_item = UnifiedFoodItem(**_verified_cache_row())
+        monkeypatch.setattr(unified_db_module, "USDAClient", Mock)
+        monkeypatch.setattr(unified_db_module, "OFF_AVAILABLE", False)
+        database = UnifiedFoodDatabase(cache_dir=str(cache_dir))
+        manifest = unified_db_module.COMMON_FOODS_MANIFEST
+        calls: list[int] = []
 
-        async def _search_food(
-            _query: str,
-            prefer_source: str = "usda",
-            save_cache: bool = True,
-        ) -> list[UnifiedFoodItem]:
-            nonlocal search_calls
-            del prefer_source
-            assert save_cache is False
-            search_calls += 1
-            return [verified_item] if search_calls == 1 else []
+        async def _details(fdc_id: int) -> USDAFoodItem:
+            calls.append(fdc_id)
+            return USDAFoodItem(
+                fdc_id=fdc_id,
+                description=f"Food {fdc_id}",
+                food_category="Fixture",
+                nutrients_per_100g={"protein_g": 1.0, "carbs_g": 0.0, "iron_mg": 3.3},
+                data_type="SR Legacy",
+                publication_date="2019-04-01",
+            )
 
-        database.search_food = _search_food
+        monkeypatch.setattr(database.usda_client, "get_food_details", _details)
         monkeypatch.setenv("UNIFIED_DB_COMMON_SLEEP_MS", "0")
-
         built = asyncio.run(database.get_common_foods_database())
 
-        assert len(built) == 1
-        assert next(iter(built.values())) is verified_item
-        assert search_calls == 20
-        assert list(cache_dir.glob(".common_foods.*.tmp")) == []
+        assert len(built) == 23
+        assert calls == list(manifest.values())
+        assert {key: item.source_id for key, item in built.items()} == {
+            key: str(fdc_id) for key, fdc_id in manifest.items()
+        }
+        stored = json.loads((cache_dir / "common_foods.json").read_text(encoding="utf-8"))
+        assert stored == {
+            "schema_version": "common-foods-cache.v2",
+            "manifest_version": "common-foods-manifest.v2",
+            "items": {key: asdict(item) for key, item in built.items()},
+        }
+        assert list(cache_dir.glob(".common_foods.json.*.tmp")) == []
         monkeypatch.setattr(unified_db_module, "_unified_db_instance", database)
         snapshot = unified_db_module.get_cached_common_foods_snapshot()
-        assert len(snapshot) == 1
-        assert next(iter(snapshot.values())).name == "Lentils"
+        assert snapshot == built
+        assert snapshot["spinach"] is not built["spinach"]
+        assert snapshot["spinach"].name == "Food 168462"
+
+    @pytest.mark.parametrize(
+        "variant",
+        [
+            "milk_2pct_with_added_vitamins_a_d",
+            "milk_2pct_without_added_vitamins_a_d",
+            "lentils_boiled_with_salt",
+            "lentils_boiled_without_salt",
+            "black_beans_boiled_with_salt",
+            "black_beans_boiled_without_salt",
+        ],
+    )
+    def test_automatic_booster_never_selects_unconfirmed_variants(self, variant: str) -> None:
+        plan = _canonical_plan(_complete_evidence({"iron_mg": 0.0}))
+        food = UnifiedFoodItem(
+            **_verified_cache_row(
+                name="Choice required",
+                source_id=str(unified_db_module.COMMON_FOODS_MANIFEST[variant]),
+                iron_mg=10.0,
+            )
+        )
+        with patch(
+            "core.menu_engine.get_cached_common_foods_snapshot", return_value={variant: food}
+        ):
+            assert repair_canonical_week_plan(plan, _micronutrient_targets()) == plan
 
     def test_booster_is_deterministic_capped_and_input_immutable(
         self,

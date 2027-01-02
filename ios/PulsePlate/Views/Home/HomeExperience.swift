@@ -187,7 +187,11 @@ enum HomeExperience {
     static func profileReadiness(
         using profileProvider: any ProfileProviding
     ) -> HomeProfileReadiness {
-        profileProvider.proNutritionProfile() == nil
+        profileReadiness(confirmed: profileProvider.proNutritionProfile())
+    }
+
+    static func profileReadiness(confirmed: ProNutritionProfile?) -> HomeProfileReadiness {
+        confirmed == nil
             ? .missingRequiredInputs
             : .readyForBackendValidation
     }
@@ -287,6 +291,8 @@ struct HomeExperienceScreen<Destination: View>: View {
         .background(PPDesignTokens.Brand.navy.ignoresSafeArea())
         .navigationTitle(localized("home.navigation.title"))
         .navigationBarTitleDisplayMode(.inline)
+        .toolbarBackground(.visible, for: .navigationBar)
+        .toolbarColorScheme(.dark, for: .navigationBar)
         .accessibilityIdentifier("home.screen")
     }
 

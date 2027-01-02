@@ -11,7 +11,8 @@ from pathlib import Path
 
 # Add project root to path
 _PROJECT_ROOT = Path(__file__).resolve().parent.parent
-sys.path.append(str(_PROJECT_ROOT))
+if __name__ == "__main__":
+    sys.path.append(str(_PROJECT_ROOT))
 
 import hashlib
 import json
@@ -20,7 +21,6 @@ import sqlite3
 from datetime import datetime
 from typing import Iterable
 
-import pandas as pd
 from pydantic import ValidationError
 
 from core.food_merge import merge_records
@@ -59,6 +59,19 @@ MICRONUTRIENT_FIELDS = [
     "Folate_ug",
     "Iodine_ug",
 ]
+
+
+def parquet_record(food: FoodItem) -> dict[str, object]:
+    """Store variable provenance as JSON, including empty maps unsupported as Arrow structs."""
+    row: dict[str, object] = food.model_dump(mode="json")
+    for key in (
+        "flags",
+        "nutrition_inputs",
+        "nutrition_provenance",
+        "nutrition_nutrient_confidence",
+    ):
+        row[key] = json.dumps(row[key], ensure_ascii=False, allow_nan=False)
+    return row
 
 
 class FoodDatabaseBuilder:
@@ -217,15 +230,9 @@ class FoodDatabaseBuilder:
         """
         logging.info("🔄 Saving to Parquet...")
 
-        # Convert to DataFrame
-        data = []
-        for food in foods:
-            row = food.model_dump()
-            # Convert lists to JSON strings for Parquet compatibility
-            row["flags"] = json.dumps(row["flags"])
-            data.append(row)
+        import pandas as pd
 
-        df = pd.DataFrame(data)
+        df = pd.DataFrame(parquet_record(food) for food in foods)
         df.to_parquet(self.food_parquet, engine="pyarrow", index=False)
 
         logging.info(f"  ✅ Parquet saved: {self.food_parquet}")

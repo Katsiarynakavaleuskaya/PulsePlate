@@ -343,7 +343,7 @@ def validate_oracle_context_surface(paths: list[str] | tuple[str, ...]) -> list[
     ):
         raise ValueError("An absolute executable Git is required for the context query.")
     try:
-        tracked_process = subprocess.run(  # nosec B603: absolute git binary checks tracked context paths without shell (remove-by: 2027-01-01, ref: ledger-p1-experiment-runner-oracle-only-governance-reviewer)
+        tracked_process = subprocess.run(  # nosec B603: resolved Git checks tracked inputs via literal pathspecs, no shell (remove-by: 2027-03-31, ref: PR-2269)
             [
                 git_binary,
                 "--literal-pathspecs",

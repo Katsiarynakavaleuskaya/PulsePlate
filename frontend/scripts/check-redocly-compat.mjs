@@ -278,10 +278,10 @@ function dependency(data) {
     if (
         !record ||
         metadata.name !== "minimatch" ||
-        metadata.version !== "11.0.10" ||
-        record.version !== "11.0.10" ||
+        metadata.version !== "11.0.31" ||
+        record.version !== "11.0.31" ||
         (Object.hasOwn(record, "name") && record.name !== "minimatch") ||
-        record.resolved !== "https://registry.npmjs.org/minimatch/-/minimatch-11.0.10.tgz"
+        record.resolved !== "https://registry.npmjs.org/minimatch/-/minimatch-11.0.31.tgz"
     )
         fail("minimatch provenance/version");
     admitSha512(record.integrity);

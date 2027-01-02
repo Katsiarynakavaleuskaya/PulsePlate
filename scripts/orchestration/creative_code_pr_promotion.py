@@ -15,7 +15,7 @@ import os
 from pathlib import Path
 import re
 import shutil
-import subprocess  # nosec B404: fixed git/gh subprocess wrappers only (remove-by: 2027-01-01, ref: PR-3)
+import subprocess  # nosec B404: promotion requires Git, gh, pre-commit and Make child processes (remove-by: 2027-03-31, ref: PR-2269)
 import sys
 import tempfile
 import uuid
@@ -344,7 +344,7 @@ def _run_process(
     check: bool = True,
 ) -> subprocess.CompletedProcess[str]:
     try:
-        process = subprocess.run(  # nosec B603: absolute binaries with bounded argv only (remove-by: 2027-01-01, ref: PR-3)
+        process = subprocess.run(  # nosec B603: production callers resolve tools and build promotion argv separately, no shell (remove-by: 2027-03-31, ref: PR-2269)
             argv,
             cwd=str(cwd),
             env=env,

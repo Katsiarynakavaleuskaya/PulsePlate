@@ -8,6 +8,7 @@ from types import SimpleNamespace
 from unittest.mock import Mock
 
 import pytest
+from tests.helpers.fast_update_stubs import food_admin_headers
 from fastapi.testclient import TestClient
 
 from core.utils import resolve_attr
@@ -137,7 +138,9 @@ class TestEndpointsAndValidation:
             "scheduler": {"is_running": False},
             "databases": {},
         }
-        r2 = client.post("/api/v1/admin/force-update", headers={"X-API-Key": "test-key"})
+        r2 = client.post(
+            "/api/v1/admin/force-update", headers=food_admin_headers(monkeypatch, key="test-key")
+        )
         assert r2.status_code == 200
         assert r2.json() == {
             "message": "Force update completed for all sources",

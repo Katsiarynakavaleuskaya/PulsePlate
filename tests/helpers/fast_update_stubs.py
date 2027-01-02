@@ -1,9 +1,39 @@
 from __future__ import annotations
 
-from collections.abc import Callable
+import asyncio
+from collections.abc import Callable, Coroutine
+from functools import wraps
 from pathlib import Path
 from types import SimpleNamespace
-from typing import Any, Protocol, TypeVar, cast
+from typing import TYPE_CHECKING, Any, ParamSpec, Protocol, TypeVar, cast
+
+if TYPE_CHECKING:
+    import pytest
+    from core.food_apis.unified_db import UnifiedFoodItem
+
+
+_P = ParamSpec("_P")
+_T = TypeVar("_T")
+
+
+def sync_async_test(
+    test_function: Callable[_P, Coroutine[object, object, _T]],
+) -> Callable[_P, _T]:
+    """Run one coroutine test in its own function-scoped event loop."""
+
+    @wraps(test_function)
+    def wrapped(*args: _P.args, **kwargs: _P.kwargs) -> _T:
+        return asyncio.run(test_function(*args, **kwargs))
+
+    return wrapped
+
+
+def food_admin_headers(monkeypatch: pytest.MonkeyPatch, *, key: str = "test_key") -> dict[str, str]:
+    """Opt a positive HTTP test into isolated food-operator credentials."""
+    operator = "synthetic-food-operator-test-credential"
+    monkeypatch.setenv("API_KEY", key)
+    monkeypatch.setenv("FOOD_UPDATE_ADMIN_TOKEN", operator)
+    return {"X-API-Key": key, "Authorization": f"Bearer {operator}"}
 
 
 class SchedulerLike(Protocol):
@@ -85,7 +115,12 @@ def patch_unified_db_common_foods_fast(monkeypatch: Any) -> None:
     """
     from core.food_apis.unified_db import UnifiedFoodDatabase, UnifiedFoodItem
 
-    async def _fast_common_foods(self: UnifiedFoodDatabase) -> dict[str, UnifiedFoodItem]:
+    async def _fast_common_foods(
+        self: UnifiedFoodDatabase,
+        *,
+        force_refresh: bool = False,
+    ) -> dict[str, UnifiedFoodItem]:
+        _ = force_refresh
         return {
             "oats": UnifiedFoodItem(
                 name="oats",
@@ -128,3 +163,81 @@ def patch_unified_db_cache_load_save(
         monkeypatch.setattr(UnifiedFoodDatabase, "_load_cache", load)
     if save is not None:
         monkeypatch.setattr(UnifiedFoodDatabase, "_save_cache", save)
+
+
+def make_common_food_item(index: int) -> UnifiedFoodItem:
+    """Create distinct offline nutrient evidence for one manifest record."""
+    from core.food_apis.unified_db import COMMON_FOODS_MANIFEST, UnifiedFoodItem
+
+    record_id = str(tuple(COMMON_FOODS_MANIFEST.values())[index])
+    nutrient_key = f"nutrient_{index}"
+    nutrient_value = float(index + 1)
+    return UnifiedFoodItem(
+        name=f"Common Food {index}",
+        nutrients_per_100g={
+            nutrient_key: nutrient_value,
+            "protein_g": 1.0,
+        },
+        cost_per_100g=1.0,
+        tags=["offline-test"],
+        availability_regions=["TEST"],
+        source="USDA FoodData Central",
+        source_id=record_id,
+        category="Fixture",
+        nutrition_inputs=[
+            {
+                "source": "usda",
+                "record_id": record_id,
+                "version_ref": "2019-04-01",
+                "nutrients": {nutrient_key: nutrient_value, "protein_g": 1.0},
+                "raw_payload": {"data_type": "SR Legacy"},
+            }
+        ],
+        nutrition_provenance={nutrient_key: "usda", "protein_g": "usda"},
+        nutrition_nutrient_confidence={nutrient_key: 0.7, "protein_g": 0.7},
+        nutrition_confidence=0.7,
+    )
+
+
+def make_common_foods_envelope(**overrides: object) -> dict[str, Any]:
+    """Build a complete offline envelope with distinct test-only records for every slot."""
+    from core.food_apis.unified_db import (
+        COMMON_FOODS_CACHE_SCHEMA_VERSION,
+        COMMON_FOODS_MANIFEST,
+        COMMON_FOODS_MANIFEST_VERSION,
+    )
+
+    assert not overrides.keys() - COMMON_FOODS_MANIFEST.keys()
+    rows: dict[str, object] = {}
+    for slot in COMMON_FOODS_MANIFEST:
+        if slot in overrides:
+            rows[slot] = overrides[slot]
+            continue
+        record_id = str(COMMON_FOODS_MANIFEST[slot])
+        rows[slot] = {
+            "name": f"Fixture {slot}",
+            "nutrients_per_100g": {"protein_g": 1.0},
+            "cost_per_100g": 1.0,
+            "tags": [],
+            "availability_regions": ["BY"],
+            "source": "USDA FoodData Central",
+            "source_id": record_id,
+            "category": None,
+            "nutrition_inputs": [
+                {
+                    "source": "usda",
+                    "record_id": record_id,
+                    "version_ref": "2019-04-01",
+                    "nutrients": {"protein_g": 1.0},
+                    "raw_payload": {"data_type": "SR Legacy"},
+                }
+            ],
+            "nutrition_provenance": {"protein_g": "usda"},
+            "nutrition_nutrient_confidence": {"protein_g": 0.7},
+            "nutrition_confidence": 0.7,
+        }
+    return {
+        "schema_version": COMMON_FOODS_CACHE_SCHEMA_VERSION,
+        "manifest_version": COMMON_FOODS_MANIFEST_VERSION,
+        "items": rows,
+    }

@@ -27,7 +27,7 @@ Implemented foundation already exists:
 
 - source integration: USDA + Open Food Facts (`core/food_apis/unified_db.py:152`, `core/food_apis/update_manager.py:134`, `core/food_apis/scheduler.py:28`, `core/food_sources/usda.py:20`, `core/food_sources/off.py:19`)
 - merge layer: `core/food_merge.py:50` (multi-record catalog merge via `core/off_nutrition/resolver.py:66`)
-- live unified search merge (MVP): when `prefer_source="usda"`, `UnifiedFoodDatabase.search_food` enriches the top USDA hit with the best Open Food Facts match using the same resolver priority as catalog merge (`core/food_apis/unified_db.py:318`, `core/off_nutrition/bridge.py:17`, `core/off_nutrition/resolver.py:15`)
+- Ordinary USDA-first search can enrich its first result with nutrients from Open Food Facts. Values supplied only by OFF retain estimate provenance. The v2 cache contract requires independent USDA identity checks (see section 5.4 and `core/off_nutrition/resolver.py:15`).
 - build/export flow: `scripts/build_food_db.py:62`
 - existing API surface: `/api/v1/foods`, `/api/v1/foods/search`, `/api/v1/foods/{food_id}` (`app/routers/foods.py:29`, `app/routers/foods.py:53`, `app/routers/foods.py:66`)
 
@@ -124,8 +124,7 @@ Implementation anchors (W1, repo paths on default branch):
   `core/food_sources/source_onboarding.py`, `scripts/food_source_onboarding.py`
 - Snapshot manifest hub + fail-closed revalidation (size/checksum): `core/food_sources/snapshot_manager.py:91` (`SnapshotManager`), `:258` (`verify_recorded_snapshots`)
 - OFF deterministic delta/full source: `core/food_sources/off_delta.py:54` (`OpenFoodFactsDeltaSource`)
-- OFF export selection (cache/snapshot inputs): `core/food_apis/update_manager.py:261` (`_find_off_export_file`); scheduler entry for OFF updates: `:352` (`update_database` → `_update_off_database`)
-- Food DB build pipeline: `scripts/build_food_db.py:64` (`FoodDatabaseBuilder`), `:454` (`main`)
+- OFF updates are managed separately from search enrichment (`core/food_apis/update_manager.py`, `update_database` and `_update_off_database`).
 - Raw OFF snapshot sync (facade): `core/food_apis/snapshot_sync.py:28` (`sync_openfoodfacts_snapshot`)
 - Build-time OFF raw manifest gate: `core/food_apis/raw_snapshot_gate.py:18` (`validate_off_raw_manifest_gate`)
 - CLI — sync raw snapshots: `scripts/sync_food_snapshots.py:25` (`main`)
@@ -155,6 +154,40 @@ Every canonical record update must preserve:
 ### 5.4 Live USDA + OFF nutrition merge (MVP, no new HTTP routes)
 
 When the unified DB runs with USDA as the preferred source and both USDA and OFF clients are available, the first USDA result is merged with the top OFF search hit for the same query string. Field-level values follow `DEFAULT_SOURCE_PRIORITY` in `core/off_nutrition/resolver.py:15` (for example `usda` wins over `estimate` for the same nutrient key). Complementary nutrients present only in OFF are retained with `estimate` provenance. Implementation: `UnifiedFoodItem.from_usda_and_off_merge` in `core/food_apis/unified_db.py`, wire rebuild via `nutrition_inputs_from_unified_wire` in `core/off_nutrition/bridge.py`. This does not add or change public HTTP routes; it only affects internal unified search results used by menu-engine-style helpers.
+
+The ordinary search and product-detail cache uses its own generation marker
+(`core/food_apis/unified_db.py:175`). Files from before the USDA nutrient
+correction cannot supply search results or details. A cold lookup can still
+use provider data in memory. Leave incompatible files untouched for explicit
+recovery. The marker identifies a storage format and conveys no source
+verification. An OFF-only fallback during a USDA outage serves the current
+request without displacing the next USDA lookup.
+
+The weekly v2 contract pins 20 groups to 23 USDA SR Legacy records
+(`core/food_apis/common_food_manifest.py:26`). The local reader requires the
+exact IDs, data type and publication date. It rejects missing, stale and
+swapped entries. Fortified and unfortified milk, salted and unsalted lentils
+and black beans require an explicit variant. The automatic booster excludes
+those choices (`core/menu_engine.py:635`).
+
+The scheduler decides when a refresh is due under the existing update lease
+(`core/food_apis/scheduler.py:223`). The writer requests each USDA detail by
+ID and validates the complete snapshot. Manual USDA force only inspects local
+data. The weekly menu never requests a refresh. Flat, legacy and malformed
+snapshots require explicit recovery before the writer can replace them.
+
+Cooperating local writers lock the same cache directory through version
+publication and recovery (`core/food_apis/unified_db.py:300`). Each file
+uses a separate same-directory atomic replacement. A failed metadata write
+triggers bounded restoration of earlier bytes. Loss of the process between
+replacements or a failure during restoration can leave inconsistent state.
+Stop updates and verify the retained source, record count and checksum before
+recovery. Weekly reads return the existing unavailable-data result while
+a writer holds the directory. This avoids using an uncommitted file or
+waiting for an upstream request. Keep the previously active version when
+retention allows a single historical restore point. OFF uses independent
+validated snapshots (`tests/edges/test_food_snapshot_recovery.py:1148`,
+`tests/edges/test_food_snapshot_recovery.py:3467`).
 
 ---
 

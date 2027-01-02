@@ -23,6 +23,36 @@ If it is not recorded here — it does not exist.
 
 ## Open Items
 
+<a id="ledger-p1-brand-b01"></a>
+- [ ] BRAND-B01 — Integrate the approved Apple icon, in-app mark and assistant artwork
+  - Owner: agent-coordinator / iOS
+  - Priority: P1
+  - Target PR: [#2542](https://github.com/Katsiarynakavaleuskaya/PulsePlate/pull/2542)
+  - Status: In review. [#2551](https://github.com/Katsiarynakavaleuskaya/PulsePlate/pull/2551) superseded the unmerged #2521. The iPhone and iPad consent tests verified the localized assistant name in English, Russian and Spanish after integration with #2520, #2522 and #2430.
+  - Reason: Technical acceptance of the transfer requires separate evidence from artwork approval. CAB-09 owns the Mac application.
+  - Evidence: [Apple B01 inventory](../design/FITCHEF_MASCOT_ASSET_CANON.md#brand-b01-apple-artwork), [iOS checks](../../ios/AGENTS.md#conventions), [consent scenarios](../../ios/PulsePlateUITests/UISmokeTests.swift). At `6f5bb2d3`, all 42 PNGs matched the approved exports. The rendering check covered eight strings including `account.coaching` and `account.notice` in 26 device and locale combinations. Each device used bundled resources for en-US, ru and es and isolated fixtures for ar-SA, ca, el, en-GB, it, nl-NL, pl, pt-BR, pt-PT and zh-Hant.
+  - Localization boundary: The [L01 inventory](../runbooks/IOS_APPSTORE_ASSETS_ROLLOUT.md#offline-apple-locale-inventory) found no remaining old assistant names in the app, down from 15 on `c9a2fa25`. It still reports nine companion metadata issues and 22 missing store packages (10 iOS, 12 macOS), with 20 absent client resource files counted separately. [Apple localization](#ledger-apple-locale-coverage) tracks these gaps. Fixture renders do not establish regional selection, translation approval or spoken VoiceOver output.
+  - DoD: Verify the 18 icon slots, 15 P01 files, eight assistant roles, both mark placements, retained photos and installed app on iPhone and iPad. Record each of the 12 Apple locales plus existing Spanish on both families, distinguishing isolated language review from app availability, VoiceOver and navigation. Preserve access, internal keys and prior consent behavior. Require current-head checks, review, owner-authorized merge and post-merge evidence before closure. Track the missing recipe action separately below.
+
+<a id="ledger-p1-brand-b01-recipe-43-2"></a>
+- [ ] Recipe 43.2 — Connect the assistant portrait to an authorized recipe action
+  - Owner: menu product owner / iOS
+  - Priority: P1
+  - Target PR: menu recipe card 43.2
+  - Status: Waiting for the user-facing recipe screen and an authorized action.
+  - Reason: B01 has no confirmed route to 43.2. The Today decoration grants no chat access.
+  - Evidence: [B01 placement boundary](../design/FITCHEF_MASCOT_ASSET_CANON.md#brand-b01-apple-artwork), [assistant foundation](../contracts/FITCHEF_INITIATIVE_FOUNDATION.md).
+  - DoD: Prove the route and entitlement checks before exposing a control. Use the separate approved companion export to the right of the wrapping title, at 97 pt compact and 125 pt wide, with one accessible portrait target and the blue three-dot indicator. Verify the portion action, question field and return to two servings with expanded ingredients and restored focus. Retain iPhone and iPad captures and FREE, PRO and VIP access evidence.
+
+<a id="ledger-p2-assistant-personal-name"></a>
+- [ ] Assistant personalization — Let the user choose, change or remove a personal name
+  - Owner: product owner / iOS / privacy
+  - Priority: P2
+  - Target PR: assistant name personalization
+  - Status: Awaiting a separate product decision.
+  - Reason: The [B01 Apple artwork](../design/FITCHEF_MASCOT_ASSET_CANON.md#brand-b01-apple-artwork) establishes a shared public role. Personal naming requires its own storage, deletion and localization decisions.
+  - DoD: Approve the data lifecycle and localized fallback, then test opt-in naming, editing, removal, accessible speech and restoration of the default role without changing artwork, technical identifiers or access.
+
 <a id="ledger-p1-caddy-frontend-source"></a>
 - [ ] CADDY-01 — Qualify authored frontend source changes before merge
   - Owner: dev-operator / agent-coordinator
@@ -32,6 +62,14 @@ If it is not recorded here — it does not exist.
   - Reason: Authored source changes require their own native Caddy candidate. The publisher repair procedure requires a distinct controller and caller transition.
   - Evidence: [source and publisher procedures](../../scripts/AGENTS.md#publisher-repair-designation), [Frontend CI](../../.github/workflows/frontend-ci.yml), [native admission tests](../../tests/test_caddy_deploy_provenance.py).
   - DoD: Verify the authenticated material, current main and owner dispatch, reject stale or ambiguous evidence before import, preserve separate protected repairs and confirm the same candidate on the PR and its matching squash. Keep CAB-07D implementation and release approval separate.
+
+<a id="ledger-apple-locale-coverage"></a>
+- [ ] Complete Apple localization across the client, API, assistant and store materials (L02–L10).
+  - Owner: agent-coordinator with backend-engineer, frontend-engineer and app-store-release-agent.
+  - Priority: P1. Target PR: L02–L10 work packages, split by delivery scope. Status: open.
+  - Reason for deferral: L01 inventories local assets. Runtime changes, translations, store packaging and platform builds need separate owners and evidence. Prepare translations in parallel. Merge in order SEC-AUTH-01 [#2518](https://github.com/Katsiarynakavaleuskaya/PulsePlate/pull/2518) → AC-02A [#2519](https://github.com/Katsiarynakavaleuskaya/PulsePlate/pull/2519) → AC-02B → L01 and its successors.
+  - Links: [Offline inventory](../runbooks/IOS_APPSTORE_ASSETS_ROLLOUT.md#offline-apple-locale-inventory), [target locales](../../scripts/release/apple_locale_targets.json), [iOS roadmap](IOS_ROADMAP.md).
+  - DoD: L02–L04 preserve existing Spanish and API compatibility, cover all 12 locales in server messages, recommendations and assistant replies including safe fallbacks, and verify consent, access and quotas. L05–L07 align client preferences and requests, retain measurements and goals across language changes, and verify 24 iPhone/iPad scenarios with accessible localized copy. L08–L09 review 12 storefront localizations, 24 platform packages and 174 territory mappings, exclude unintended locales from export and verify the reviewer inventory. L10 establishes the Mac build in a separate PR and verifies the remaining 12 device scenarios independently of iOS acceptance. Require merged evidence for each package and separate owner authority for release.
 
 <a id="ledger-p1-virtualenv-activation-202611"></a>
 - [ ] Remediate the virtualenv Bash activation advisory in tooling profiles (DEP-SEC-VIRTUALENV-1)
@@ -2262,8 +2300,8 @@ If it is not recorded here — it does not exist.
 - [ ] P1: First-class authenticated principal mapping for API-key-derived subjects
   - Owner: @katsiaryna_kavaleuskaya (Backend / Security)
   - Priority: P1
-  - Target PR: Follow-up after PR-3 auth/tier/BOLA contract pack
-  - Status: Open
+  - Target PR: SEC-AUTH-01 (`codex/sec-auth-apple-account-session`) for server operations, then the existing Apple, journal and billing work packages
+  - Status: Open. SEC-AUTH-01 covers verified Apple login, independent sessions, self-read, logout and legacy isolation. [Principal contract](../security/AUTHENTICATED_PRINCIPAL_MAPPING.md) governs rollback. Native integration, passkeys, verified history migration, purchase ownership, deletion, recovery and runtime alert validation remain release work.
   - Area: security / auth / subject isolation
   - Reason (EN): Current backend contract derives subject principals from authenticated API keys for adherence, nutrition, feedback, RAG, and paid-tier route isolation. PR-3 records and tests that contract, but the long-term auth model still needs first-class user-authentication mapping and operational alerting for suspicious cross-subject attempts without moving product truth into clients.
   - Links: `docs/security/SEC-001-bayes-adherence-horizontal-privilege-escalation.md`, `docs/security/API_AUTH_TIER_BOLA_CONTRACT_PACK.md`, `tests/security/_api_authz_contracts.py`, `docs/contracts/RAG_CONTRACT.md`
@@ -3716,6 +3754,256 @@ Entries are sorted by priority, then theme, then title. Theme uses `Area:` when 
     - Audited decrypt workflow exists for approved vault retrieval
     - Dashboards cover span volume, full-capture rate, and detector distribution
     - Retention and deletion hooks for telemetry vault references are documented and test-covered
+
+<a id="ledger-p1-weekly-plan-cold-cache-external-food-boundary"></a>
+- [ ] P1: Weekly-plan cold-cache external food boundary and cache completeness
+  - Owner: @katsiaryna_kavaleuskaya
+  - Priority: P1 (paid-path latency / provider reliability / data provenance)
+  - Target PR: [PR #2269](https://github.com/Katsiarynakavaleuskaya/PulsePlate/pull/2269)
+  - Branch: `codex/weekly-plan-cold-cache-external-food-boundary-r4`
+  - Status: [#2540](https://github.com/Katsiarynakavaleuskaya/PulsePlate/pull/2540) and [#2552](https://github.com/Katsiarynakavaleuskaya/PulsePlate/pull/2552) merged. Final writer, recovery and scheduled refresh under review in #2269.
+  - Writer scope (part 3 of 3): fetch the reviewed records by exact ID,
+    coordinate publication across local owners and keep active versions
+    consistent through bounded compensation. Manual USDA force is read-only.
+    Keep OFF snapshots and rollback evidence separate from the weekly roster.
+    This change grants no authority to replace incompatible installations.
+  - Reader scope (part 2 of 3): admit only a local v2 snapshot with 23 matching
+    USDA IDs, SR Legacy data type, publication date and replayable evidence.
+    Keep 20 groups and require explicit variant keys for recipes. Separate
+    ordinary search and detail caches, reject corrupt existing files without
+    reacquisition by the legacy reader, and keep provider diagnostics private.
+    See the writer scope above for acquisition, refresh, backup and rollback.
+    No automatic migration or activation is included.
+  - Area: backend / weekly planning / USDA / Open Food Facts / cache integrity
+  - Finding Type: cold-cache provider boundary and incomplete-cache acceptance
+  - Scope boundary: This lane owns only the v2 common-food manifest
+    (20 groups and 23 distinct records), strict warm/cold admission, bounded single-sweep acquisition,
+    atomic publication, and preservation of existing structural nutrition
+    evidence. It does not widen PR #2255, change RecipeDB/FoodDB identity, add
+    nutrient data, or change provider operating policy and ingest governance.
+  - Origin evidence: During the completed TC2-03 enabled-Hypothesis audit on
+    2026-08-10, the repo-resolved node
+    `tests/disabled_hypothesis/test_premium_week_hypothesis_simple.py::TestPremiumWeekHypothesisSimple::test_generate_week_plan_simple_hypothesis`
+    produced a first example at `128460.88 ms` against a `10000 ms` deadline,
+    a later replay at `6.66 ms`, an Open Food Facts `503`, and a published
+    `14/20` common-food cache. This live-provider observation establishes the
+    prerequisite's origin and priority only; this lane's acceptance evidence
+    is deterministic and offline.
+  - Evidence / links:
+    - `app/routers/legacy_premium_weekly_plan.py` (legacy paid route)
+    - `app/services/fitchef_runtime.py` (weekly-plan orchestration boundary)
+    - `core/menu_engine.py` (default common-food loading consumer)
+    - `core/food_apis/common_food_manifest.py:26` (reviewed SR Legacy groups)
+    - `core/food_apis/unified_db.py` (strict local reader and exact detail acquisition)
+    - `core/food_apis/usda_client.py` and
+      `core/food_apis/openfoodfacts_client.py` (concrete provider logging sinks)
+    - `core/food_apis/update_manager.py` (failed-update result boundary)
+    - `tests/test_food_apis.py`
+    - `tests/test_openfoodfacts_client.py`
+    - `tests/test_unified_db_advanced.py`
+    - `tests/test_food_apis_comprehensive_coverage.py`
+    - `tests/test_food_apis_push95.py`
+    - `tests/edges/test_common_food_acquisition.py`
+    - `tests/edges/test_food_snapshot_recovery.py`
+    - `tests/edges/test_scheduler_edges.py`
+  - Finite DoD:
+    - One immutable v2 manifest declares 20 groups and 23 distinct records;
+      the only admitted cache envelope has exactly `schema_version`,
+      `manifest_version`, and `items`, with duplicate JSON members rejected
+    - Warm admission rejects malformed, stale, partial, extra, wrong-membership,
+      or evidence-losing cache data; cold `0/23`, `14/23`, `20/23`, and `22/23`
+      sweeps raise `CommonFoodsCacheAdmissionError` and publish nothing
+    - A cold sweep calls `get_food_details(fdc_id)` exactly once per
+      manifest row with no retry, has one total deadline, converts timeout to
+      `CommonFoodsCacheAdmissionError`, and propagates external cancellation
+    - A common-food sweep bypasses the ordinary search cache and uses USDA
+      alone, with zero OFF calls even on an empty response. Preserve ordinary
+      search enrichment, explicit OFF preference and the USDA-empty fallback.
+    - Scheduled USDA refresh bypasses disk and memory under the shared
+      update lease. If the confirmed contents are unchanged, persist the new
+      check time while retaining the original version and checksum. Manual
+      force only inspects an admitted snapshot and never contacts USDA or
+      advances freshness (managed refresh in #2269).
+    - Exact `23/23` data is structurally validated and published through one
+      same-parent temporary file plus atomic replace; serialization, validation,
+      or replace failure raises `CommonFoodsCacheAdmissionError`, preserves any
+      prior target bytes, and cleans the temporary file
+    - Warm, post-wait, prior-byte, and publication boundaries reject symlink,
+      dangling-symlink, and non-regular common-food paths; a deadline observed
+      after publication compensates the new bytes before reporting failure
+    - Admitted top-level nutrition keeps every `*_g` value at or below `100`,
+      requires `protein_g > 0` or `fat_g > 0`, and accepts evidence record/version
+      references only as `None` or nonblank strings
+    - Cold-to-warm round-trip preserves source attribution, record/version
+      references, raw structural evidence, aggregate confidence, per-nutrient
+      confidence, and per-nutrient provenance; raw OFF evidence is labeled
+      `off` while the existing resolver remains conservative `estimate`
+    - Row, cache, and concrete USDA/Open Food Facts provider logs expose only
+      fixed operation/outcome labels, bounded counts, and exception categories,
+      never queries, identifiers, provider bodies, tokens, secrets, or
+      credential-bearing URLs
+    - USDA backs up only validated on-disk common-food truth whose exact source,
+      version, record count, and canonical mapping checksum match
+      `versions["usda"]`; an identical existing backup is a byte-preserving
+      no-op, while malformed or conflicting existing bytes fail before write
+    - The first successful Open Food Facts update persists its own complete
+      source snapshot, and later updates revalidate that source-specific
+      snapshot without depending on `common_foods.json`
+    - The configured seven-query Open Food Facts sweep completes every call and
+      conversion before any non-empty snapshot publication, propagates
+      cancellation, and derives version count/checksum from the exact reloaded
+      final mapping rather than an unrelated SQLite or export cache
+    - Version metadata publication is atomic and fail-raising; failed USDA/OFF
+      update or rollback metadata publication performs bounded compensation of
+      newly published active/snapshot bytes and restores in-memory version state
+    - Backup write/load is all-or-nothing through `UnifiedFoodItem`
+      reconstruction; mixed, malformed, empty, or unrestorable snapshots are
+      rejected, and rollback refuses them without version mutation
+    - Common-food JSON admission rejects `NaN`, `Infinity`, `-Infinity`, and
+      non-finite or overflow numeric `raw_payload` values; atomic publication
+      also rejects non-finite serialization before replace
+    - Tests remain offline and public response, OpenAPI, and generated-client
+      contracts remain unchanged
+  - Residuals / out of scope:
+    - Provider-use and redistribution policy remains in
+      [`ledger-p1-external-food-source-policy-enforcement`](#ledger-p1-external-food-source-policy-enforcement)
+    - Upstream replacement-ingest admission remains in
+      [`ledger-p1-food-data-source-update-preflight`](#ledger-p1-food-data-source-update-preflight)
+    - Legacy FoodDB schema-probe caching remains in
+      [`ledger-p2-food-store-legacy-schema-cache-follow-through`](#ledger-p2-food-store-legacy-schema-cache-follow-through)
+
+<a id="ledger-p1-common-food-manifest-slot-identity"></a>
+- [ ] P1: Bind 20 common-food groups to 23 USDA SR Legacy records
+  - Owner: @katsiaryna_kavaleuskaya (Food Data / Backend)
+  - Priority: P1 (blocking data identity / paid-path determinism)
+  - Target PR: [PR #2540](https://github.com/Katsiarynakavaleuskaya/PulsePlate/pull/2540) for the identity roster, followed by local reading and [PR #2269](https://github.com/Katsiarynakavaleuskaya/PulsePlate/pull/2269) for publication and recovery
+  - Status: Roster and local reading merged in #2540 and #2552. Exact acquisition and replay under review in #2269. RecipeDB/FoodDB ingestion remains separate.
+  - Area: backend / common-food manifest / canonical food identity
+  - Origin: Review finding `r3760922228` established that exact provider/record
+    binding prevents cross-provider evidence spoofing but does not prove that a
+    search result is the intended canonical food for a particular one of the 20
+    semantic manifest slots.
+  - Scope boundary: The reviewed SR Legacy manifest binds 23 distinct records.
+    PR #2269 does not invent those IDs, add micronutrient values, migrate
+    RecipeDB/FoodDB, or widen provider ingestion policy.
+  - Finite DoD:
+    - Each immutable manifest key declares one governed canonical provider and
+      record identity, with source version or snapshot identity where available
+    - Cold acquisition rejects a provider result whose identity does not equal
+      the declared slot identity even when its query text or nutrition shape is
+      plausible
+    - Warm admission and backups replay the same 23 exact record identities
+      without fuzzy name matching or record-ID reuse across slots
+    - Reject flat, v1 and invalid v2 snapshots. Managed refresh preserves
+      incompatible active files and metadata for explicit recovery
+      in #2269. Never infer a legacy
+      format from a failed v2 check or relabel the old nutrient values.
+    - Migration dependency (Food Data / Backend, P1, target PR-TBD-USDA-V2-MIGRATION):
+      before first activation on a populated incompatible installation, obtain
+      separate approval to quarantine the exact old snapshot and metadata.
+      Preserve checksums and a restorable copy. Require verified NUTR-01
+      inputs, acquire all 23 fresh records under coordination, validate the
+      new snapshot and metadata together, and demonstrate restoration after
+      simulated failures. PR #2269 performs no automatic conversion.
+    - Require explicit choices for added vitamins in 2% milk and added salt in
+      cooked lentils and black beans. No ambiguous aliases or automatic picks
+      (`core/menu_engine.py:635`, `tests/edges/test_common_food_manifest.py:15`).
+    - Deterministic tests cover exact matches, swapped slots, wrong providers,
+      duplicate records, stale versions, and incomplete identity declarations
+    - The PR adds no micronutrient ingestion, RecipeDB/FoodDB join migration,
+      public DTO/OpenAPI change, or live-network test
+
+<a id="ledger-p1-recipe-food-identity-micronutrient-provenance"></a>
+- [ ] P1: RecipeDB/FoodDB identity and micronutrient provenance contract
+  - Owner: @katsiaryna_kavaleuskaya (Food Data / Backend)
+  - Priority: P1 (paid-feature trust / nutrition-data moat / data integrity)
+  - Target PR: PR-TBD-RECIPE-FOOD-IDENTITY-MICRONUTRIENT-PROVENANCE
+  - Status: Backlogged; sequenced immediately after the weekly cold-cache R4
+    availability and atomicity prerequisite
+  - Area: backend / RecipeDB / FoodDB / micronutrients / provenance
+  - Origin: R4 review of the weekly cold-cache execution path found that cache
+    availability can be closed independently, while canonical identity between
+    recipe ingredients and food records plus source/version evidence for
+    micronutrients remains a separate product-data gap. This item records that
+    gap without widening the cache-integrity carrier into nutrient ingestion or
+    paid-feature behavior.
+  - Business reason (EN): Micronutrient planning is a paid-feature
+    differentiator. Values that cannot be traced to one canonical food identity,
+    source record, source version, unit, and confidence can silently corrupt
+    recipe totals and weaken user trust and PulsePlate's defensible nutrition
+    data layer.
+  - Links:
+    - `core/food_db_new.py`
+    - `core/recipe_db_new.py`
+    - `core/menu_engine_new.py`
+    - `app/routers/pro.py`
+    - `app/routers/premium_week.py`
+    - `core/food_apis/unified_db.py`
+  - Finite DoD:
+    - Define one backend-owned canonical identity join between each RecipeDB
+      ingredient reference and exactly one FoodDB record, with deterministic
+      rejection or an explicit unresolved state for missing and ambiguous joins
+    - Bind every admitted micronutrient value to source, source record identity,
+      source version or retrieval timestamp, normalized unit, and bounded
+      confidence; `None` remains distinct from measured zero
+    - Specify deterministic source precedence and conflict handling without
+      attributing synthetic defaults to USDA, Open Food Facts, or another
+      provider
+    - Add a bounded migration/backfill plan for existing CSV/SQLite records and
+      deterministic tests for identity collision, unit conversion, missing
+      evidence, source conflict, recipe aggregation, and replay
+    - Preserve wellness-only language and expose uncertainty; no clinical or
+      diagnostic claim, provider-policy widening, live-network test, or silent
+      fallback is introduced
+    - If a public DTO/OpenAPI change is required, deliver it in an explicitly
+      scoped contract slice with generated-client parity rather than hiding it
+      inside data migration
+
+<a id="ledger-p2-scheduler-remaining-edges-unawaited-asyncmock"></a>
+- [ ] P2: Remove the scheduler remaining-edges unawaited-AsyncMock warning
+  - Owner: @katsiaryna_kavaleuskaya (QA / scheduler)
+  - Priority: P2 (test isolation / warning hygiene)
+  - Target PR: PR-TBD-SCHEDULER-ASYNC-MOCK-CLEANUP
+  - Current location after the test split: `tests/test_food_apis_comprehensive_coverage.py::test_scheduler_remaining_edges`
+  - Status: Backlogged; explicitly outside the weekly cold-cache prerequisite
+  - Area: tests / scheduler / async mock lifecycle
+  - Finding Type: pre-existing teardown warning observed by validation-only
+    whole-file execution
+  - Reason: The warning is isolated to an unchanged scheduler test mock lifecycle;
+    resolving it requires scheduler-owned diagnosis and does not belong to the
+    cold-cache admission or source-backup authority of the active R3 carrier.
+  - Links:
+    - `tests/test_food_apis_push95.py::test_scheduler_remaining_edges`
+    - `core/food_apis/scheduler.py`
+  - Origin evidence: The local five-file food-cache cohort and the final
+    network-disabled Apple Experiment Runner oracle for PR #2259 both passed,
+    but the unchanged node
+    `tests/test_food_apis_push95.py::test_scheduler_remaining_edges` emitted
+    `RuntimeWarning: coroutine 'AsyncMockMixin._execute_mock_call' was never
+    awaited` from `_pytest/stash.py:108` during teardown. The changed food-cache
+    nodes pass with `ResourceWarning` and `PytestUnraisableExceptionWarning`
+    promoted to errors; this scheduler-only warning does not authorize widening
+    the current cache-integrity implementation lane.
+  - DoD:
+    - Reproduce the warning from the exact scheduler node with warnings promoted
+      to errors and identify the specific unawaited mock call or side effect
+    - Correct the mock/await lifecycle without changing scheduler runtime
+      behavior or adding skip, xfail, warning suppression, or allowlist entries
+    - Run the exact node, its scheduler-focused cohort, and the applicable
+      repository policy/pre-commit gates with no unawaited-coroutine warning
+
+<a id="ledger-p1-ordinary-food-search-identity"></a>
+- [ ] P1: Require provider identity evidence for ordinary search enrichment
+  - Owner: @katsiaryna_kavaleuskaya (Food Data / Backend)
+  - Priority: P1 (nutrition provenance)
+  - Target PR: PR-TBD-FOOD-SEARCH-IDENTITY
+  - Reason: The owner separated ordinary search from the exact weekly cache.
+    Text similarity alone cannot prove that a branded product matches a USDA record.
+  - Links: [Review finding](https://github.com/Katsiarynakavaleuskaya/PulsePlate/pull/2269#discussion_r3760699427)
+    and [weekly cache boundary](#ledger-p1-weekly-plan-cold-cache-external-food-boundary).
+  - DoD: Verify equivalence before attaching secondary nutrients, tags or regions.
+    Preserve source preference, distinct enrichment provenance and the USDA-empty
+    fallback. Test unrelated branded hits, ambiguous variants and matching products.
 
 <a id="ledger-p1-external-food-source-policy-enforcement"></a>
 - [ ] P1: External food-source operating policy enforcement follow-through
@@ -6939,6 +7227,21 @@ Entries are sorted by priority, then theme, then title. Theme uses `Area:` when 
     - First App Store localization wave is fixed as `EN` only
     - `RU` and `ES` localization follow-ups are anchored as separate backlog items with their own target PR placeholders
     - Foundation/docs PRs remain docs-only and do not carry mascot or App Icon binary asset promotion
+
+<a id="ledger-p1-fitchef-structured-output-safety"></a>
+- [ ] P1: Check every visible FitChef structured coaching fragment
+  - Owner: backend-engineer / qa-engineer-agent
+  - Priority: P1
+  - Target PR: [#2430](https://github.com/Katsiarynakavaleuskaya/PulsePlate/pull/2430)
+  - Status: In review. Provider activation and consent remain separate decisions.
+  - Reason: A single unsafe recommendation could survive normalization in either
+    structured scenario. VIP fallback could also repeat an unchecked goal.
+  - Links: [Structured coaching contract](../contracts/FITCHEF_STRUCTURED_COACH_CONTRACT.md),
+    [provider rollout boundary](#ledger-p1-fitchef-agent-api-opt-in-transport),
+    `tests/edges/test_fitchef_output_safety.py`, `tests/test_fitchef_structured_api.py`.
+  - DoD: Verify 91 VIP and 117 PRO single-position cases, safe controls,
+    checked personalization, whole-draft replacement, final template rejection
+    and unchanged route, source, warning and quota behavior.
 
 <a id="ledger-p1-fitchef-agent-api-opt-in-transport"></a>
 - [ ] P1: FitChef opt-in Perplexity Agent API text transport

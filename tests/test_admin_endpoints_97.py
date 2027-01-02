@@ -16,6 +16,7 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
+from tests.helpers.fast_update_stubs import food_admin_headers
 from fastapi.testclient import TestClient
 from app.services import admin_operations as admin_operations_service
 from tests.helpers.fast_update_stubs import add_persisted_version_store_stub
@@ -116,13 +117,13 @@ class TestAdminEndpoints:
         db_status_response = client.get("/api/v1/admin/db-status", headers=headers)
         force_response = client.post(
             "/api/v1/admin/force-update",
-            headers=headers,
+            headers=food_admin_headers(monkeypatch),
             params={"source": "usda"},
         )
         updates_response = client.get("/api/v1/admin/check-updates", headers=headers)
         rollback_response = client.post(
             "/api/v1/admin/rollback",
-            headers=headers,
+            headers=food_admin_headers(monkeypatch),
             params={"source": "usda", "target_version": "1.0.0"},
         )
 
@@ -239,7 +240,7 @@ class TestAdminEndpoints:
 
         response = client.post(
             "/api/v1/admin/force-update",
-            headers={"X-API-Key": "test_key"},
+            headers=food_admin_headers(monkeypatch),
             params={"source": "usda"},
         )
 
@@ -301,7 +302,7 @@ class TestAdminEndpoints:
 
         response = client.post(
             "/api/v1/admin/rollback",
-            headers={"X-API-Key": "test_key"},
+            headers=food_admin_headers(monkeypatch),
             params={"source": "usda", "target_version": "1.0.0"},
         )
 

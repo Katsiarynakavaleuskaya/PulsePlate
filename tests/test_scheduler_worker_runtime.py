@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import copy
 import json
 import os
@@ -17,6 +18,35 @@ from scripts.ci import check_scheduler_worker_runtime as smoke
 REPO_ROOT = Path(__file__).resolve().parents[1]
 PG_REF = "pgvector/pgvector:0.8.6-pg15-trixie@sha256:43904fc138a63f93611a2995cec2566e8ae883c8678cd65c60315fa44308f81f"
 PG_ID = "sha256:" + "b" * 64
+
+
+def test_worker_seed_satisfies_real_due_check_without_provider_access(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from unittest.mock import AsyncMock
+    from core.food_apis import update_manager
+    from core.food_apis.common_food_manifest import COMMON_FOODS_MANIFEST
+    from core.food_apis.scheduler_runtime import refresh_update_version_state
+
+    seed = smoke.synthetic_current_versions()
+    assert seed["usda"]["record_count"] == len(COMMON_FOODS_MANIFEST) == 23
+    assert seed["openfoodfacts"]["record_count"] == 1
+    assert seed["usda"]["checksum"] != seed["openfoodfacts"]["checksum"]
+    manager = update_manager.DatabaseUpdateManager(tmp_path)
+    monkeypatch.setattr(update_manager, "OFF_AVAILABLE", True)
+    if manager.off_client is None:
+        monkeypatch.setattr(manager, "off_client", AsyncMock())
+    manager.versions_file.write_text(json.dumps(seed), encoding="utf-8")
+
+    async def check() -> None:
+        try:
+            await refresh_update_version_state(manager)
+            assert set(manager.versions) == set(seed)
+            assert await manager.check_for_updates() == {"usda": False, "openfoodfacts": False}
+        finally:
+            await manager.close()
+
+    asyncio.run(check())
 
 
 def test_native_capture_bounds_output_during_collection() -> None:
