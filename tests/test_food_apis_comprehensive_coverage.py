@@ -34,10 +34,11 @@ def disable_default_off_client(monkeypatch: pytest.MonkeyPatch) -> None:
 class TestDatabaseUpdateSchedulerComprehensive:
     """Comprehensive tests for DatabaseUpdateScheduler to improve coverage."""
 
-    def setup_method(self):
-        """Setup test environment"""
-        os.environ["API_KEY"] = "test_key"
-        os.environ["FEATURE_PREMIUM_NUTRITION"] = "true"
+    @pytest.fixture(autouse=True)
+    def isolated_scheduler(self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+        """Keep the real version refresh away from any other test's working cache."""
+        monkeypatch.chdir(tmp_path)
+        monkeypatch.setattr("core.food_apis.scheduler._scheduler_instance", None)
 
     def test_setup_signal_handlers_exception(self):
         """Test signal handler setup with exception."""

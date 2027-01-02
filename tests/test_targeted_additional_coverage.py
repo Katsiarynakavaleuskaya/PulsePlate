@@ -3,6 +3,7 @@ from collections.abc import Iterator
 from dataclasses import asdict
 from datetime import datetime, timedelta
 from pathlib import Path
+from typing import Never
 from unittest.mock import AsyncMock, Mock
 
 import pytest
@@ -37,10 +38,10 @@ def test_off_item_vegetarian_tag_and_gather_exception(monkeypatch: pytest.Monkey
         # Cover get_multiple_products exception -> logger.error path (line ~305)
         client = OFFClient()
 
-        async def ok(_):
+        async def ok(_: str) -> OFFFoodItem:
             return make_off_item("Ok Product")
 
-        async def boom(_):
+        async def boom(_: str) -> Never:
             raise RuntimeError("boom")
 
         # Patch methods on the instance
@@ -68,13 +69,15 @@ def test_unified_db_off_paths_and_exceptions(
 
         # Stub OFF client that raises on search_products
         class StubOFF:
-            async def search_products(self, *_args, **_kwargs):
+            async def search_products(
+                self, query: str, page_size: int = 25, *, strict: bool = False
+            ) -> Never:
                 raise RuntimeError("search failed")
 
-            async def get_product_details(self, *_args, **_kwargs):
+            async def get_product_details(self, barcode: str) -> Never:
                 raise RuntimeError("details failed")
 
-            async def close(self):
+            async def close(self) -> None:
                 return None
 
         db.off_client = StubOFF()

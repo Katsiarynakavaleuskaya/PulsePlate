@@ -807,6 +807,8 @@ class UnifiedFoodDatabase:
                 temp_path = Path(stream.name)
                 json.dump(data, stream, ensure_ascii=False, allow_nan=False)
                 stream.flush()
+                if os.fstat(stream.fileno()).st_size > _MAX_SNAPSHOT_BYTES:
+                    raise CommonFoodsCacheAdmissionError("Unified cache exceeds the byte limit")
                 os.fsync(stream.fileno())
             # Recheck even when a different process installed a file after initialization.
             _read_unified_cache(path)

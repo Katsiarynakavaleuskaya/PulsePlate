@@ -1957,3 +1957,33 @@ def test_get_unified_food_db_partial_initialization_uses_cleanup_algebra(
     assert exc_info.value.__cause__ is None
     assert exc_info.value.__context__ is None
     assert "raw-" not in caplog.text
+
+
+def test_ordinary_cache_never_publishes_more_bytes_than_it_can_reload(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("UNIFIED_DB_SAVE_THROTTLE_MS", "0")
+    db = UnifiedFoodDatabase(cache_dir=str(tmp_path))
+    item = make_common_food_item(0)
+    item.name = "Проверенный продукт"
+    db._memory_cache["search_fixture"] = item
+    db._save_cache()
+    cache = tmp_path / "unified_food_cache.json"
+    original = cache.read_bytes()
+    monkeypatch.setattr(unified_db_module, "_MAX_SNAPSHOT_BYTES", len(original))
+    try:
+        with patch.object(unified_db_module.os, "replace", wraps=os.replace) as publish:
+            db._save_cache()
+            publish.assert_called_once()
+            item.name += "я"
+            db._save_cache()
+            publish.assert_called_once()
+        assert cache.read_bytes() == original
+        assert not list(tmp_path.glob(".unified_food_cache.*.tmp"))
+        warm = UnifiedFoodDatabase(cache_dir=str(tmp_path))
+        try:
+            assert warm._memory_cache["search_fixture"].name == "Проверенный продукт"
+        finally:
+            asyncio.run(warm.close())
+    finally:
+        asyncio.run(db.close())

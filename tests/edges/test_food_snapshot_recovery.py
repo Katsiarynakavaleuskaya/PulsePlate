@@ -874,49 +874,38 @@ class TestFoodSnapshotRecovery:
         monkeypatch: pytest.MonkeyPatch,
         invalid_envelope: str,
     ) -> None:
-        from core.food_apis.unified_db import (
-            COMMON_FOODS_CACHE_SCHEMA_VERSION,
-            COMMON_FOODS_MANIFEST,
-            COMMON_FOODS_MANIFEST_VERSION,
-            CommonFoodsCacheAdmissionError,
-        )
+        from core.food_apis.unified_db import COMMON_FOODS_MANIFEST, CommonFoodsCacheAdmissionError
         from core.food_apis.update_manager import DatabaseUpdateManager
 
         manager = DatabaseUpdateManager(cache_dir=tmp_path)
-        envelope: dict[str, object] = {
-            "schema_version": COMMON_FOODS_CACHE_SCHEMA_VERSION,
-            "manifest_version": COMMON_FOODS_MANIFEST_VERSION,
-            "items": {
-                name: asdict(_admissible_common_food_fixture(index))
-                for index, name in enumerate(COMMON_FOODS_MANIFEST)
-            },
-        }
-        if invalid_envelope == "stale_schema":
-            envelope["schema_version"] = "common-foods-cache.stale"
-        elif invalid_envelope == "stale_manifest":
-            envelope["manifest_version"] = "common-foods-manifest.stale"
-        else:
-            items = envelope["items"]
-            assert isinstance(items, dict)
-            items.pop(next(iter(COMMON_FOODS_MANIFEST)))
-
+        established = _establish_version(manager, "usda")
         cache_file = tmp_path / "common_foods.json"
-        cache_file.write_text(json.dumps(envelope), encoding="utf-8")
-        provider_acquisition = AsyncMock()
-        monkeypatch.setattr(
-            manager.unified_db,
-            "_acquire_common_foods_envelope",
-            provider_acquisition,
-        )
-        backup_file = tmp_path / "usda_backup_established.json"
-        established_backup_bytes = b"established-usda-backup"
-        backup_file.write_bytes(established_backup_bytes)
-
-        with pytest.raises(CommonFoodsCacheAdmissionError):
-            asyncio.run(manager._create_backup("usda", "established"))
-
-        provider_acquisition.assert_not_awaited()
-        assert backup_file.read_bytes() == established_backup_bytes
+        envelope = json.loads(cache_file.read_bytes())
+        backup_file = tmp_path / "usda_backup_v1.json"
+        provider = AsyncMock()
+        monkeypatch.setattr(manager.unified_db, "_acquire_common_foods_envelope", provider)
+        try:
+            asyncio.run(manager._create_backup("usda", established.version))
+            previous = backup_file.read_bytes()
+            assert json.loads(previous) == envelope
+            if invalid_envelope == "stale_schema":
+                envelope["schema_version"] = "common-foods-cache.stale"
+                diagnostic = "Unsupported common-food cache schema"
+            elif invalid_envelope == "stale_manifest":
+                envelope["manifest_version"] = "common-foods-manifest.stale"
+                diagnostic = "Stale common-food manifest version"
+            else:
+                envelope["items"].pop(next(iter(COMMON_FOODS_MANIFEST)))
+                diagnostic = "Common-food membership is not exact"
+            cache_file.write_text(json.dumps(envelope), encoding="utf-8")
+            with pytest.raises(CommonFoodsCacheAdmissionError) as rejected:
+                asyncio.run(manager._create_backup("usda", established.version))
+            assert isinstance(rejected.value.__cause__, CommonFoodsCacheAdmissionError)
+            assert str(rejected.value.__cause__) == diagnostic
+            assert backup_file.read_bytes() == previous
+            provider.assert_not_awaited()
+        finally:
+            asyncio.run(manager.close())
 
     def test_existing_identical_usda_backup_is_byte_preserving_noop(
         self,
@@ -1032,54 +1021,34 @@ class TestFoodSnapshotRecovery:
         tmp_path: Path,
         metadata_mismatch: str,
     ) -> None:
-        from core.food_apis.unified_db import (
-            COMMON_FOODS_CACHE_SCHEMA_VERSION,
-            COMMON_FOODS_MANIFEST,
-            COMMON_FOODS_MANIFEST_VERSION,
-            CommonFoodsCacheAdmissionError,
-        )
-        from core.food_apis.update_manager import DatabaseUpdateManager, DatabaseVersion
+        from dataclasses import replace
+        from core.food_apis.unified_db import CommonFoodsCacheAdmissionError
+        from core.food_apis.update_manager import DatabaseUpdateManager
 
         manager = DatabaseUpdateManager(cache_dir=tmp_path)
-        established_items = {
-            name: asdict(_admissible_common_food_fixture(index))
-            for index, name in enumerate(COMMON_FOODS_MANIFEST)
-        }
-        envelope = {
-            "schema_version": COMMON_FOODS_CACHE_SCHEMA_VERSION,
-            "manifest_version": COMMON_FOODS_MANIFEST_VERSION,
-            "items": established_items,
-        }
-        (tmp_path / "common_foods.json").write_text(json.dumps(envelope), encoding="utf-8")
-        canonical_foods = manager.unified_db._validate_common_foods_envelope(envelope)
-        canonical_mapping = {name: asdict(food) for name, food in canonical_foods.items()}
-        metadata_source = "openfoodfacts" if metadata_mismatch == "source" else "usda"
-        metadata_version = "different" if metadata_mismatch == "version" else "established"
-        metadata_record_count = 22 if metadata_mismatch == "record_count" else 23
-        metadata_checksum = (
-            "different"
-            if metadata_mismatch == "checksum"
-            else manager._calculate_checksum(canonical_mapping)
-        )
-        manager.versions["usda"] = DatabaseVersion(
-            source=metadata_source,
-            version=metadata_version,
-            last_updated="2026-08-11T00:00:00+00:00",
-            record_count=metadata_record_count,
-            checksum=metadata_checksum,
-            metadata={"state": "established"},
-        )
-        backup_file = tmp_path / "usda_backup_established.json"
-        prior_bytes = b"pre-existing-backup-bytes"
-        backup_file.write_bytes(prior_bytes)
-
-        with pytest.raises(
-            CommonFoodsCacheAdmissionError,
-            match="Established source snapshot cannot be backed up",
-        ):
-            asyncio.run(manager._create_backup("usda", "established"))
-
-        assert backup_file.read_bytes() == prior_bytes
+        established = _establish_version(manager, "usda")
+        backup = tmp_path / "usda_backup_v1.json"
+        try:
+            asyncio.run(manager._create_backup("usda", established.version))
+            previous = backup.read_bytes()
+            assert asyncio.run(manager._load_backup("usda", established.version))
+            alternatives = {
+                "source": replace(established, source="openfoodfacts"),
+                "version": replace(established, version="v2"),
+                "record_count": replace(established, record_count=established.record_count - 1),
+                "checksum": replace(established, checksum="0" * 64),
+            }
+            manager.versions["usda"] = alternatives[metadata_mismatch]
+            with pytest.raises(CommonFoodsCacheAdmissionError) as rejected:
+                asyncio.run(manager._create_backup("usda", established.version))
+            assert isinstance(rejected.value.__cause__, CommonFoodsCacheAdmissionError)
+            assert (
+                str(rejected.value.__cause__)
+                == "USDA backup metadata does not match canonical disk truth"
+            )
+            assert backup.read_bytes() == previous
+        finally:
+            asyncio.run(manager.close())
 
     @pytest.mark.parametrize("retention", [0, 1])
     def test_same_second_off_publications_preserve_the_active_snapshot(

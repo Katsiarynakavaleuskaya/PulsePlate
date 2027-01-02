@@ -2,32 +2,15 @@
 These tests focus on exercising the main functions to quickly improve coverage percentages.
 """
 
-import asyncio
 import os
 import tempfile
-from collections.abc import Callable, Coroutine
 from datetime import datetime, timedelta
-from functools import wraps
 from pathlib import Path
-from typing import ParamSpec, TypeVar
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
-_P = ParamSpec("_P")
-_T = TypeVar("_T")
-
-
-def _sync_async_test(
-    test_function: Callable[_P, Coroutine[object, object, _T]],
-) -> Callable[_P, _T]:
-    """Run one coroutine test in its own function-scoped event loop."""
-
-    @wraps(test_function)
-    def wrapped(*args: _P.args, **kwargs: _P.kwargs) -> _T:
-        return asyncio.run(test_function(*args, **kwargs))
-
-    return wrapped
+from tests.helpers.fast_update_stubs import sync_async_test as _sync_async_test
 
 
 @pytest.fixture(autouse=True)

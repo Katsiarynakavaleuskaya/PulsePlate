@@ -3,13 +3,13 @@ Additional tests to improve coverage for core/food_apis/scheduler.py to reach 97
 """
 
 import asyncio
+from pathlib import Path
 import logging
-import os
 from datetime import datetime, timezone
-from typing import Generator
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
+from tests.helpers.fast_update_stubs import sync_async_test
 
 from core.food_apis.scheduler import (
     DatabaseUpdateScheduler,
@@ -20,37 +20,14 @@ from core.food_apis.scheduler import (
 from core.food_apis.update_manager import UpdateResult
 
 
-@pytest.fixture(scope="function")
-def event_loop() -> Generator[asyncio.AbstractEventLoop, None, None]:
-    """Provide a fresh event loop for each test to prevent 'Event loop is closed' errors."""
-    loop = asyncio.new_event_loop()
-    asyncio.set_event_loop(loop)
-    yield loop
-    loop.close()
-
-
-@pytest.fixture(autouse=True)
-async def cleanup_scheduler():
-    """Ensure scheduler is stopped after each test."""
-    yield
-    try:
-        await stop_background_updates()
-        # Reset the global instance to enable fresh initialization in next test
-        import core.food_apis.scheduler as sched_mod
-
-        sched_mod._scheduler_instance = None
-    except (RuntimeError, asyncio.CancelledError, AttributeError) as e:
-        # Log the error instead of silently passing
-        logging.getLogger(__name__).warning(f"Failed to cleanup scheduler: {e}")
-
-
 class TestSchedulerAdditionalCoverage:
     """Additional tests to improve coverage for DatabaseUpdateScheduler."""
 
-    def setup_method(self):
-        """Setup test environment"""
-        os.environ["API_KEY"] = "test_key"
-        os.environ["FEATURE_PREMIUM_NUTRITION"] = "true"
+    @pytest.fixture(autouse=True)
+    def isolated_scheduler(self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+        """Keep the real version refresh away from any other test's working cache."""
+        monkeypatch.chdir(tmp_path)
+        monkeypatch.setattr("core.food_apis.scheduler._scheduler_instance", None)
 
     def test_signal_handler_setup_exception(self):
         """Test _setup_signal_handlers with exception."""
@@ -65,8 +42,8 @@ class TestSchedulerAdditionalCoverage:
             scheduler._setup_signal_handlers()
             # If we get here, the test passes
 
-    @pytest.mark.asyncio
-    async def test_update_loop_cancelled_error(self):
+    @sync_async_test
+    async def test_update_loop_cancelled_error(self) -> None:
         """Test _update_loop handling of CancelledError."""
         scheduler = DatabaseUpdateScheduler()
         scheduler.is_running = True
@@ -87,8 +64,8 @@ class TestSchedulerAdditionalCoverage:
                 # Should not crash
                 await scheduler._update_loop()
 
-    @pytest.mark.asyncio
-    async def test_update_loop_general_exception(self):
+    @sync_async_test
+    async def test_update_loop_general_exception(self) -> None:
         """Test _update_loop handling of general exceptions."""
         scheduler = DatabaseUpdateScheduler()
         scheduler.is_running = True
@@ -119,8 +96,8 @@ class TestSchedulerAdditionalCoverage:
                 except asyncio.CancelledError:
                     pass
 
-    @pytest.mark.asyncio
-    async def test_run_update_check_exception(self):
+    @sync_async_test
+    async def test_run_update_check_exception(self) -> None:
         """Test _run_update_check handling of exceptions."""
         scheduler = DatabaseUpdateScheduler()
 
@@ -130,8 +107,8 @@ class TestSchedulerAdditionalCoverage:
         # Should not crash
         await scheduler._run_update_check()
 
-    @pytest.mark.asyncio
-    async def test_run_source_update_exception(self):
+    @sync_async_test
+    async def test_run_source_update_exception(self) -> None:
         """Test _run_source_update handling of exceptions."""
         scheduler = DatabaseUpdateScheduler()
 
@@ -198,8 +175,8 @@ class TestSchedulerAdditionalCoverage:
         # Should not crash
         scheduler._on_update_complete(failure_result)
 
-    @pytest.mark.asyncio
-    async def test_force_update_specific_source(self):
+    @sync_async_test
+    async def test_force_update_specific_source(self) -> None:
         """Test force_update with specific source."""
         scheduler = DatabaseUpdateScheduler()
 
@@ -223,8 +200,8 @@ class TestSchedulerAdditionalCoverage:
         assert "test_source" in results
         assert results["test_source"].success is True
 
-    @pytest.mark.asyncio
-    async def test_force_update_all_sources(self):
+    @sync_async_test
+    async def test_force_update_all_sources(self) -> None:
         """Test force_update with all sources."""
         scheduler = DatabaseUpdateScheduler()
 
@@ -293,8 +270,8 @@ class TestSchedulerAdditionalCoverage:
         assert status["scheduler"]["is_running"] is False
         assert status["scheduler"]["retry_counts"]["test_source"] == 2
 
-    @pytest.mark.asyncio
-    async def test_get_update_scheduler_singleton(self):
+    @sync_async_test
+    async def test_get_update_scheduler_singleton(self) -> None:
         """Test that get_update_scheduler returns the same instance."""
         scheduler1 = await get_update_scheduler()
         scheduler2 = await get_update_scheduler()
@@ -302,8 +279,8 @@ class TestSchedulerAdditionalCoverage:
         # Should return the same instance
         assert scheduler1 is scheduler2
 
-    @pytest.mark.asyncio
-    async def test_start_background_updates_logging(self):
+    @sync_async_test
+    async def test_start_background_updates_logging(self) -> None:
         """Test start_background_updates logging behavior."""
         with patch("core.food_apis.scheduler.logger") as mock_logger:
             await start_background_updates(1)  # 1 hour interval
@@ -319,9 +296,10 @@ class TestSchedulerAdditionalCoverage:
             assert (
                 mock_logger.info.call_count >= 2
             ), "Expected multiple log messages during startup sequence"
+            await stop_background_updates()
 
-    @pytest.mark.asyncio
-    async def test_stop_background_updates_logging(self):
+    @sync_async_test
+    async def test_stop_background_updates_logging(self) -> None:
         """Test stop_background_updates logging behavior."""
         # Start the scheduler first to ensure it can be stopped
         await start_background_updates(1)
