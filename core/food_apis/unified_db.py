@@ -28,7 +28,7 @@ import tempfile
 import threading
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
-from typing import IO, TYPE_CHECKING, Any, Dict, Final, List, Optional, Tuple, TypedDict
+from typing import IO, TYPE_CHECKING, Any, Dict, Final, List, Optional, Tuple, TypeGuard, TypedDict
 
 from core.off_nutrition.bridge import (
     merge_wire_nutrition_sources,
@@ -226,7 +226,7 @@ def _load_common_foods_json(file_object: IO[str]) -> object:
     )
 
 
-def _has_finite_numeric_shape(value: object) -> bool:
+def _has_finite_numeric_shape(value: object) -> TypeGuard[int | float]:
     """Return whether an admitted numeric value converts to a finite float."""
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         return False
@@ -291,7 +291,7 @@ def _read_cache_document(path: Path) -> object:
 
 # A database lease coordinates scheduler owners. A directory lock also covers
 # independent clients of the same local cache, including other processes.
-_MANAGED_WRITER: ContextVar[tuple[asyncio.Task[Any], Path] | None] = ContextVar(
+_MANAGED_WRITER: ContextVar[tuple[asyncio.Task[object], Path] | None] = ContextVar(
     "managed_food_writer", default=None
 )
 

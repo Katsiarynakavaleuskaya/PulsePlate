@@ -39,10 +39,6 @@ from typing import (
 from uuid import uuid4
 
 from core.food_sources.snapshot_manager import SnapshotMeta
-from core.off_nutrition.bridge import (
-    merge_wire_nutrition_sources,
-    nutrition_inputs_from_unified_wire,
-)
 
 if TYPE_CHECKING:
     from core.food_sources.off_delta import OFFTransport
@@ -60,6 +56,7 @@ from .unified_db import (
     _has_finite_numeric_shape,
     _has_exact_canonical_provider_record_identity,
     _load_common_foods_json,
+    _nutrition_replays,
     _read_regular_bytes,
     _cache_publication,
     _restore_exact_file_state,
@@ -98,7 +95,7 @@ async def _maybe_await(value: Union[T, Awaitable[T]]) -> T:
     return value
 
 
-def _check_snapshot_fields(candidate: dict[str, Any]) -> None:
+def _check_snapshot_fields(candidate: dict[str, object]) -> None:
     """Require a complete identity and finite per-100g nutrition."""
     identity_fields = (candidate["name"], candidate["source"], candidate["source_id"])
     if any(type(value) is not str or not value.strip() for value in identity_fields):
@@ -106,12 +103,9 @@ def _check_snapshot_fields(candidate: dict[str, Any]) -> None:
     category = candidate["category"]
     if category is not None and type(category) is not str:
         raise CommonFoodsCacheAdmissionError("Backup snapshot contains invalid category")
-    if any(
-        type(candidate[field]) is not list
-        or any(type(value) is not str for value in candidate[field])
-        for field in ("tags", "availability_regions")
-    ):
-        raise CommonFoodsCacheAdmissionError("Backup snapshot contains invalid lists")
+    for values in (candidate["tags"], candidate["availability_regions"]):
+        if type(values) is not list or any(type(value) is not str for value in values):
+            raise CommonFoodsCacheAdmissionError("Backup snapshot contains invalid lists")
 
     nutrients = candidate["nutrients_per_100g"]
     cost = candidate["cost_per_100g"]
@@ -137,7 +131,7 @@ def _check_snapshot_fields(candidate: dict[str, Any]) -> None:
 
 
 def _check_snapshot_identity(
-    candidate: dict[str, Any], source: str, admitted_evidence_pairs: set[tuple[str, str]]
+    candidate: dict[str, object], source: str, admitted_evidence_pairs: set[tuple[str, str]]
 ) -> None:
     """Require one source-bound input and unique evidence across the snapshot."""
     nutrition_inputs = candidate["nutrition_inputs"]
@@ -231,13 +225,11 @@ def _check_snapshot_identity(
     admitted_evidence_pairs.update(item_evidence_pairs)
 
 
-def _check_snapshot_projection(candidate: dict[str, Any]) -> None:
+def _check_snapshot_projection(item: UnifiedFoodItem) -> None:
     """Replay the admitted evidence before using the persisted nutrient values."""
-    nutrients = candidate["nutrients_per_100g"]
-    nutrition_inputs = candidate["nutrition_inputs"]
-    confidence = candidate["nutrition_confidence"]
-    provenance = candidate["nutrition_provenance"]
-    nutrient_confidence = candidate["nutrition_nutrient_confidence"]
+    nutrients = item.nutrients_per_100g
+    provenance = item.nutrition_provenance
+    nutrient_confidence = item.nutrition_nutrient_confidence
     if (
         type(provenance) is not dict
         or not provenance
@@ -255,23 +247,7 @@ def _check_snapshot_projection(candidate: dict[str, Any]) -> None:
     ):
         raise CommonFoodsCacheAdmissionError("Backup snapshot contains invalid provenance evidence")
 
-    replayed_inputs = nutrition_inputs_from_unified_wire(
-        nutrition_inputs_wire=nutrition_inputs,
-        nutrients_per_100g=nutrients,
-        fallback_source=nutrition_inputs[0]["source"],
-        record_id=candidate["source_id"],
-    )
-    replayed = merge_wire_nutrition_sources(
-        primary_inputs=replayed_inputs,
-        secondary_inputs=[],
-    )
-    replayed_nutrients = dict(replayed.nutrients)
-    if (
-        replayed_nutrients != nutrients
-        or dict(replayed.provenance) != provenance
-        or dict(replayed.nutrient_confidence) != nutrient_confidence
-        or replayed.confidence != confidence
-    ):
+    if not _nutrition_replays(item):
         raise CommonFoodsCacheAdmissionError("Backup snapshot nutrition evidence does not replay")
 
 
@@ -1297,13 +1273,14 @@ class DatabaseUpdateManager:
 
             _check_snapshot_fields(candidate)
             _check_snapshot_identity(candidate, source, admitted_evidence_pairs)
-            _check_snapshot_projection(candidate)
             try:
-                foods[name] = UnifiedFoodItem(**candidate)
+                item = UnifiedFoodItem(**candidate)
             except (TypeError, ValueError) as exc:
                 raise CommonFoodsCacheAdmissionError(
                     "Backup snapshot contains unrestorable item"
                 ) from exc
+            _check_snapshot_projection(item)
+            foods[name] = item
         return foods
 
     def _validate_backup_payload(self, source: str, payload: object) -> Dict[str, UnifiedFoodItem]:
