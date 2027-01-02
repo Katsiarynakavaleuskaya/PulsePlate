@@ -1335,10 +1335,18 @@ def test_scheduler_loop_backs_off_after_incomplete_attempt(
 
 def test_scheduler_due_cycle_updates_watermark_only_after_success(
     monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
 ) -> None:
     from core.food_apis import scheduler as scheduler_module
+    from core.food_apis.update_manager import DatabaseUpdateManager
 
-    scheduler = scheduler_module.DatabaseUpdateScheduler(install_signal_handlers=False)
+    with monkeypatch.context() as constructor:
+        constructor.setattr(
+            scheduler_module,
+            "DatabaseUpdateManager",
+            partial(DatabaseUpdateManager, cache_dir=tmp_path),
+        )
+        scheduler = scheduler_module.DatabaseUpdateScheduler(install_signal_handlers=False)
     check_for_updates = AsyncMock(return_value={"usda": False})
     monkeypatch.setattr(
         scheduler.update_manager,
@@ -1354,6 +1362,7 @@ def test_scheduler_due_cycle_updates_watermark_only_after_success(
 
     monkeypatch.setattr(scheduler_module, "run_with_update_lease", run_lease)
     try:
+        assert scheduler.update_manager.versions_file == tmp_path / "database_versions.json"
         assert asyncio.run(scheduler._run_update_check()) is True
         assert scheduler.last_update_check is not None
         assert asyncio.run(scheduler._run_update_check()) is True
