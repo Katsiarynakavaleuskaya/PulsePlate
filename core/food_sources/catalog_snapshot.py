@@ -7,6 +7,8 @@ import hashlib
 import os
 import re
 import tempfile
+from collections.abc import Callable, Iterator
+from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass, replace
 from datetime import datetime, timezone
 from decimal import Decimal
@@ -26,6 +28,7 @@ from .catalog_batch import (
     digest,
     validate_catalog,
 )
+from .catalog_connection import RehearsalError, directory_lease
 from .catalog_postgres import Store
 from .snapshot_manager import SnapshotManager, SnapshotMeta
 
@@ -95,7 +98,8 @@ class Pin:
         if not foods or not recipes or any(s == source for s, _, _ in self.catalog.holds):
             raise Unavailable("incomplete_projection")
         # Legacy readers key on names. Limit projection to unambiguous reviewed slugs.
-        for row in (*foods, *recipes):
+        projection: tuple[Food | Recipe, ...] = (*foods, *recipes)
+        for row in projection:
             if row.name != row.key or any(";" in f or f.strip() != f or not f for f in row.flags):
                 raise Unavailable("lossy_identity")
         with tempfile.TemporaryDirectory() as directory:
@@ -136,6 +140,59 @@ class Pin:
             return fooddb, RecipeDB(str(recipe_path), fooddb)
 
 
+@contextmanager
+def _pointer_change(root: Path, fingerprint: str) -> Iterator[Callable[[], None]]:
+    """Retain rollback ownership until the database context has closed successfully."""
+    pointer = root / "current"
+    raw = fingerprint.encode("ascii")
+    with directory_lease(root) as directory_fd:
+        with tempfile.NamedTemporaryFile(dir=root, delete=False) as staged:
+            candidate = Path(staged.name)
+            backup = candidate.with_name(candidate.name + ".previous")
+            had_previous = False
+
+            def swap() -> None:
+                os.replace(staged.name, pointer)
+                os.fsync(directory_fd)
+
+            try:
+                staged.write(raw)
+                staged.flush()
+                os.fsync(staged.fileno())
+                if pointer.is_symlink():
+                    raise Unavailable("invalid_reference")
+                if pointer.exists():
+                    if not pointer.is_file():
+                        raise Unavailable("invalid_reference")
+                    os.link(pointer, backup, follow_symlinks=False)
+                    had_previous = True
+                yield swap
+                if had_previous:
+                    backup.unlink()
+            except BaseException as failure:
+                # The open staged inode distinguishes our rename even from an
+                # intervening publication of identical bytes. Never overwrite it.
+                try:
+                    if candidate.exists():
+                        candidate.unlink()
+                    elif (
+                        pointer.exists()
+                        and os.path.samestat(pointer.lstat(), os.fstat(staged.fileno()))
+                        and pointer.stat().st_size == len(raw)
+                        and pointer.read_bytes() == raw
+                    ):
+                        if had_previous:
+                            os.replace(backup, pointer)
+                        else:
+                            pointer.unlink()
+                        os.fsync(directory_fd)
+                    if had_previous:
+                        backup.unlink(missing_ok=True)
+                except OSError:
+                    failure.add_note("pointer recovery failed, inspect private directory")
+                raise
+
+
 @dataclass(frozen=True)
 class Snapshots:
     """A private, cooperating single-publisher directory. No cache or network fallback."""
@@ -145,9 +202,18 @@ class Snapshots:
     def pin(self, fingerprint: str | None = None) -> Pin:
         if fingerprint is None:
             pointer = self.root / "current"
-            if pointer.is_symlink() or not pointer.is_file() or pointer.stat().st_size != 64:
-                raise Unavailable("no_verified_generation")
-            fingerprint = pointer.read_text(encoding="ascii")
+            try:
+                # Never expose a tentative swap while transaction exit is pending.
+                with directory_lease(self.root, shared=True):
+                    if (
+                        pointer.is_symlink()
+                        or not pointer.is_file()
+                        or pointer.stat().st_size != 64
+                    ):
+                        raise Unavailable("no_verified_generation")
+                    fingerprint = pointer.read_text(encoding="ascii")
+            except (FileNotFoundError, RehearsalError):
+                raise Unavailable("no_verified_generation") from None
         if not re.fullmatch("[a-f0-9]{64}", fingerprint):
             raise Unavailable("invalid_reference")
         path = self.root / fingerprint
@@ -162,11 +228,7 @@ class Snapshots:
             raise Unavailable("noncanonical_snapshot")
         return Pin(catalog)
 
-    def publish(self, store: Store, generation: int, source: Source) -> str:
-        catalog = store.read(generation)
-        if catalog.generation != generation:
-            raise Unavailable("wrong_generation")
-        fingerprint = digest(catalog)
+    def _export(self, catalog: Catalog, fingerprint: str) -> None:
         raw = catalog.model_dump_json().encode()
         manager = SnapshotManager(self.root)
         target = self.root / fingerprint
@@ -192,18 +254,35 @@ class Snapshots:
         if target.is_symlink() or not target.is_file():
             raise Unavailable("invalid_snapshot")
         manager.validate_snapshot(meta)
-        self.activate(store, generation, source)
-        return fingerprint
 
-    def activate(self, store: Store, generation: int, source: Source) -> None:
+    def publish(
+        self, store: Store, generation: int, source: Source, *, expected: str | None = None
+    ) -> str:
+        return self._select(store, generation, source, expected, export=True)
+
+    def activate(
+        self, store: Store, generation: int, source: Source, *, expected: str | None = None
+    ) -> None:
         """Also used to roll back to a prior verified generation."""
-        fingerprint = digest(store.read(generation))
-        self.pin(fingerprint).planner_inputs(source)
-        with tempfile.NamedTemporaryFile(dir=self.root, delete=False) as staged:
-            try:
-                staged.write(fingerprint.encode("ascii"))
-                staged.flush()
-                os.fsync(staged.fileno())
-                os.replace(staged.name, self.root / "current")
-            finally:
-                Path(staged.name).unlink(missing_ok=True)
+        self._select(store, generation, source, expected, export=False)
+
+    def _select(
+        self, store: Store, generation: int, source: Source, expected: str | None, *, export: bool
+    ) -> str:
+        # Exit the DB context before acknowledging the pointer change. An exit
+        # failure is delivered to the still-held local rollback context.
+        with ExitStack() as pending, store.publication(generation) as read:
+            catalog = read()
+            if catalog.generation != generation:
+                raise Unavailable("wrong_generation")
+            fingerprint: str = digest(catalog)
+            if expected is not None and expected != fingerprint:
+                raise Unavailable("generation_changed")
+            if export:
+                self._export(catalog, fingerprint)
+            self.pin(fingerprint).planner_inputs(source)
+            swap = pending.enter_context(_pointer_change(self.root, fingerprint))
+            if digest(read()) != fingerprint:
+                raise Unavailable("generation_changed")
+            swap()
+        return fingerprint

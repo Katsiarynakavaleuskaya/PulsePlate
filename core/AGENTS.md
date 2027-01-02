@@ -54,7 +54,10 @@ If a test fails due to typing:
 ## Food catalog rehearsal
 
 Keep the [catalog rehearsal](../docs/runbooks/FOOD_CATALOG_POSTGRES.md) on
-its disposable PostgreSQL socket and dedicated roles. Do not route application
+the disposable DB-01 socket or the separately provisioned DB-02A loopback
+TLS fixture. Keep receipts and dedicated roles isolated. Only the original
+DB-01 socket receipt can authorize teardown. Never turn either profile into
+a general DSN or staging connector. Do not route application
 database initialization, live clients, provider downloads or production workers
 through the rehearsal. Verify actual entries and links on a fresh connection
 before publishing any local version. Keep source admission separate from

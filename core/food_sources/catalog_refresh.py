@@ -13,7 +13,8 @@ from typing import Literal
 from pydantic import Field
 from sqlalchemy.exc import SQLAlchemyError
 
-from .catalog_batch import MAX_BYTES, Batch, Catalog, Frozen
+from .catalog_batch import MAX_BYTES, Batch, Catalog, Frozen, candidate, digest
+from .catalog_connection import Receipt
 from .catalog_postgres import RehearsalError, Store
 
 
@@ -146,6 +147,21 @@ class Refresh:
         version = (self.last_verified or 0) + 1
         try:
             latest = self.store.latest_synthetic()
+            if latest is not None and isinstance(getattr(self.store, "schema", None), Receipt):
+                # On restart, a matching version number alone cannot clear an uncertain write.
+                version = latest.version
+                try:
+                    approved = self._receive(version)
+                    if approved is None or digest(approved) != latest.batch_digest:
+                        raise RehearsalError("commit_unknown")
+                    prior = (
+                        self.store.read(latest.generation - 1) if latest.generation > 1 else None
+                    )
+                    if digest(candidate(approved, prior)) != digest(latest):
+                        raise RehearsalError("commit_unknown")
+                except (OSError, ValueError):
+                    # Missing or damaged prior evidence is not a new delivery failure.
+                    raise RehearsalError("commit_unknown") from None
             self.last_verified = latest.version if latest else None
             version = (self.last_verified or 0) + 1
             batch = self._receive(version)

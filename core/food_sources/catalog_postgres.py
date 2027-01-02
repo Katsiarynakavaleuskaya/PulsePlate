@@ -2,9 +2,10 @@
 
 from __future__ import annotations
 
+import hashlib
 import os
 from collections import Counter
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
 from decimal import Decimal
@@ -17,6 +18,8 @@ from sqlalchemy.pool import NullPool
 
 from core.food_apis.scheduler_runtime import FOOD_UPDATE_ADVISORY_LOCK_KEY
 
+from . import catalog_connection as tls
+from .catalog_connection import RehearsalError as RehearsalError
 from .catalog_batch import (
     Batch,
     Catalog,
@@ -30,9 +33,9 @@ from .catalog_batch import (
     validate_catalog,
 )
 
-_OWNER = "foodpg01_owner"
-_WRITER = "foodpg01_writer"
-_READER = "foodpg01_reader"
+_OWNER = tls.OWNER
+_WRITER = tls.WRITER
+_READER = tls.READER
 _TARGET = """
 SELECT current_database() = 'foodpg01' AND session_user = :role AND current_user = session_user
    AND inet_server_addr() IS NULL AND current_setting('port') = '5432'
@@ -89,10 +92,6 @@ _DROP = (
 )
 
 
-class RehearsalError(RuntimeError):
-    """Only stable codes are safe for the scheduler."""
-
-
 @dataclass(frozen=True)
 class Installation:
     """PostgreSQL identities captured inside the transaction that created the schema."""
@@ -146,12 +145,7 @@ def _transaction(role: str, schema: Installation | None) -> Iterator[Connection]
             if conn.scalar(text(_TARGET), {"role": role}) is not True:
                 raise RehearsalError("wrong_target")
             if role != _READER:
-                acquired = conn.scalar(
-                    text("SELECT pg_try_advisory_xact_lock(:key)"),
-                    {"key": FOOD_UPDATE_ADVISORY_LOCK_KEY},
-                )
-                if acquired is not True:
-                    raise RehearsalError("busy" if acquired is False else "lease_unknown")
+                _lease(conn)
             if schema is not None:
                 # Keep the relation locks through the final operation. Never drop by name alone.
                 if role == _OWNER:
@@ -180,6 +174,170 @@ def uninstall(schema: Installation) -> None:
     with _transaction(_OWNER, schema) as conn:
         for sql in _DROP:
             conn.execute(text(sql))
+
+
+# Compare the complete set of non-owner grants, including PUBLIC, delegation
+# and column ACLs. Reject relations that can redirect writes or filter reads.
+_GRANTS = """
+WITH ns AS (SELECT oid,nspowner,nspacl FROM pg_namespace WHERE nspname='foodpg01_catalog'),
+rels AS (SELECT c.* FROM pg_class c JOIN ns ON c.relnamespace=ns.oid WHERE c.relkind<>'i'),
+grants AS (
+    SELECT 'schema' AS object, a.*
+    FROM ns, LATERAL aclexplode(nspacl) a WHERE a.grantee<>nspowner
+    UNION ALL
+    SELECT r.relname::text, a.*
+    FROM rels r, LATERAL aclexplode(r.relacl) a WHERE a.grantee<>r.relowner
+)
+SELECT (SELECT count(*)=3 AND bool_and(
+    relkind='r' AND relpersistence='p' AND NOT relrowsecurity AND NOT relhassubclass
+    AND NOT relispartition AND NOT relhasrules
+    AND NOT EXISTS (SELECT FROM pg_attribute WHERE attrelid=rels.oid
+                    AND (attacl IS NOT NULL OR attisdropped OR atthasdef))
+    AND NOT EXISTS (SELECT FROM pg_trigger WHERE tgrelid=rels.oid AND NOT tgisinternal)
+    ) FROM rels)
+  AND (SELECT count(*)=11 AND bool_and(
+    grantor='foodpg01_owner'::regrole AND NOT is_grantable AND
+    grantee IN ('foodpg01_writer'::regrole,'foodpg01_reader'::regrole) AND
+    CASE WHEN object='schema' THEN privilege_type='USAGE'
+         ELSE privilege_type='SELECT' OR
+              (privilege_type='INSERT' AND grantee='foodpg01_writer'::regrole) END)
+    FROM grants)
+"""
+_STRUCTURE = """
+SELECT jsonb_agg(part ORDER BY part)::text FROM (
+  SELECT jsonb_build_array('column',r.relname,a.attnum,a.attname,
+                format_type(a.atttypid,a.atttypmod),a.attnotnull,a.attidentity,a.attgenerated) part
+    FROM pg_attribute a JOIN pg_class r ON a.attrelid=r.oid
+   WHERE r.relnamespace='foodpg01_catalog'::regnamespace AND r.relkind='r' AND a.attnum>0
+  UNION ALL
+  SELECT jsonb_build_array('constraint',conrelid::regclass::text,conname,pg_get_constraintdef(oid))
+    FROM pg_constraint WHERE connamespace='foodpg01_catalog'::regnamespace
+  UNION ALL
+  SELECT jsonb_build_array('index',pg_get_indexdef(oid))
+    FROM pg_class WHERE relnamespace='foodpg01_catalog'::regnamespace AND relkind='i'
+) definitions
+"""
+
+
+def _inspect(conn: Connection, target: tls.Profile, identity: tuple[int, int]) -> tls.Receipt:
+    observed = _installation(conn)
+    if conn.scalar(text(_GRANTS)) is not True:
+        raise RehearsalError("wrong_grants")
+    structure = conn.scalar(text(_STRUCTURE))
+    if not isinstance(structure, str) or not structure:
+        raise RehearsalError("wrong_schema")
+    return tls.Receipt(
+        revision="foodpg01.v1",
+        target=target,
+        database_oid=identity[0],
+        marker_oid=identity[1],
+        schema_oid=observed.schema,
+        owner_oid=observed.owner,
+        generations=observed.generations,
+        entries=observed.entries,
+        links=observed.links,
+        structure=hashlib.sha256(structure.encode()).hexdigest(),
+    )
+
+
+def _lease(conn: Connection) -> None:
+    acquired = conn.scalar(
+        text("SELECT pg_try_advisory_xact_lock(:key)"),
+        {"key": FOOD_UPDATE_ADVISORY_LOCK_KEY},
+    )
+    if acquired is not True:
+        raise RehearsalError("busy" if acquired is False else "lease_unknown")
+
+
+def probe() -> tls.Profile:
+    """Read-only connection admission. This never authorizes DDL or a batch."""
+    target = tls.profile()
+    identities = set()
+    for role in (_OWNER, _WRITER, _READER):
+        with tls.connect(target, role) as conn:
+            identities.add(tls.identify(conn, target, role))
+    if len(identities) != 1:
+        raise RehearsalError("wrong_target")
+    return target
+
+
+def prepare_tls(*, restored: bool) -> tls.Receipt:
+    """First install, or admit exactly one externally restored, verified control."""
+    if any(
+        (tls.directory() / name).exists() or (tls.ROOT / name).is_symlink()
+        for name in ("receipt.json", "checkpoint.json")
+    ):
+        raise RehearsalError("already_initialized")
+    target = probe()
+    role = _READER if restored else _OWNER
+    with tls.connect(target, role) as conn:
+        if restored:
+            conn.execute(text(_LOCK + " IN ACCESS SHARE MODE"))
+        identity = tls.identify(conn, target, role)
+        if not restored:
+            _lease(conn)
+            if conn.scalar(text("SELECT to_regnamespace('foodpg01_catalog')")) is not None:
+                raise RehearsalError("schema_collision")
+            for sql in _DDL:
+                conn.execute(text(sql))
+        saved = _inspect(conn, target, identity)
+        if restored:
+            fixed = candidate(controls(Path(__file__).parents[2] / "data"), None)
+            if (
+                saved.structure != tls.expected("structure.sha256")
+                or digest(fixed) != tls.expected("restore.sha256")
+                or conn.scalar(text("SELECT count(*) FROM foodpg01_catalog.generations")) != 1
+                or digest(_load(conn, 1)) != digest(fixed)
+            ):
+                raise RehearsalError("restore_mismatch")
+            _record(saved, fixed)
+    tls.save_receipt(saved)
+    return saved
+
+
+def _record(saved: tls.Receipt, catalog: Catalog) -> None:
+    tls.remember(
+        tls.Checkpoint(
+            installation=digest(saved), generation=catalog.generation, fingerprint=digest(catalog)
+        )
+    )
+
+
+def _reconcile(conn: Connection, saved: tls.Receipt) -> None:
+    """A missing acknowledgement survives process death. A maximum is not proof."""
+    pending = tls.checkpoint()
+    latest = conn.scalar(text("SELECT max(generation) FROM foodpg01_catalog.generations"))
+    if pending is None and latest is None:
+        return
+    if (
+        pending is None
+        or digest(saved) != pending.installation
+        or pending.generation != latest
+        or digest(_load(conn, pending.generation)) != pending.fingerprint
+    ):
+        raise RehearsalError("commit_unknown")
+
+
+@contextmanager
+def _session(
+    role: str, schema: Installation | tls.Receipt, *, shared: bool = False
+) -> Iterator[Connection]:
+    if isinstance(schema, Installation):
+        with _transaction(role, schema) as conn:
+            yield conn
+        return
+    if schema != tls.receipt() or role not in (_WRITER, _READER):
+        raise RehearsalError("wrong_schema")
+    with tls.connect(schema.target, role, shared=shared) as conn:
+        # In REPEATABLE READ these locks must precede the first snapshot.
+        conn.execute(text(_LOCK + " IN ACCESS SHARE MODE"))
+        identity = tls.identify(conn, schema.target, role)
+        if _inspect(conn, schema.target, identity) != schema:
+            raise RehearsalError("wrong_schema")
+        if role == _WRITER:
+            _lease(conn)
+            _reconcile(conn, schema)
+        yield conn
 
 
 def _links(catalog: Catalog) -> Iterator[dict[str, object]]:
@@ -313,18 +471,36 @@ def _load_stored(conn: Connection, generation: int) -> Catalog:
 
 @dataclass(frozen=True)
 class Store:
-    schema: Installation
+    schema: Installation | tls.Receipt
 
     def __post_init__(self) -> None:
-        if type(self.schema) is not Installation:
+        if type(self.schema) not in (Installation, tls.Receipt):
             raise RehearsalError("wrong_schema")
 
     def read(self, generation: int) -> Catalog:
-        with _transaction(_READER, self.schema) as conn:
+        with _session(_READER, self.schema) as conn:
             return _load(conn, generation)
 
+    @contextmanager
+    def _consistent_reader(self) -> Iterator[Connection]:
+        with _session(_READER, self.schema, shared=True) as conn:
+            if isinstance(self.schema, tls.Receipt):
+                _reconcile(conn, self.schema)
+            yield conn
+
+    @contextmanager
+    def publication(self, generation: int) -> Iterator[Callable[[], Catalog]]:
+        """Keep TLS reconciliation and pointer replacement under one shared lease."""
+        if isinstance(self.schema, Installation):
+            yield lambda: self.read(generation)
+        else:
+            # Keep the checkpoint immutable even if the server releases its lock
+            # before the client observes the disconnect on transaction exit.
+            with tls.directory_lease(tls.directory()), self._consistent_reader() as conn:
+                yield lambda: _load(conn, generation)
+
     def latest_synthetic(self) -> Catalog | None:
-        with _transaction(_READER, self.schema) as conn:
+        with self._consistent_reader() as conn:
             generation = conn.scalar(
                 text(
                     "SELECT max(generation) FROM foodpg01_catalog.generations "
@@ -342,7 +518,7 @@ class Store:
                 raise RehearsalError("control_drift")
         staged: Catalog | None = None
         try:
-            with _transaction(_WRITER, self.schema) as conn:
+            with _session(_WRITER, self.schema) as conn:
                 seen = conn.scalar(
                     text(
                         "SELECT generation FROM foodpg01_catalog.generations "
@@ -375,13 +551,21 @@ class Store:
                     stored = _load(conn, expected.generation)
                     if stored.model_dump_json() != expected.model_dump_json():
                         raise RehearsalError("staging_mismatch")
+                    if isinstance(self.schema, tls.Receipt):
+                        _record(self.schema, expected)
                 staged = expected
-        except SQLAlchemyError:
+        except tls.DeadlineExceeded:
+            raise
+        except (SQLAlchemyError, RehearsalError) as exc:
             if staged is None:
+                if isinstance(exc, RehearsalError):
+                    raise
                 raise RehearsalError("database_unavailable") from None
 
         try:
             confirmed = self.read(expected.generation)
+        except tls.DeadlineExceeded:
+            raise
         except (SQLAlchemyError, RehearsalError, ValueError):
             raise RehearsalError("commit_unknown") from None
         if confirmed.model_dump_json() != expected.model_dump_json():
