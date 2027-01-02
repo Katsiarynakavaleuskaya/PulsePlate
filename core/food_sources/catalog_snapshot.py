@@ -95,7 +95,8 @@ class Pin:
         if not foods or not recipes or any(s == source for s, _, _ in self.catalog.holds):
             raise Unavailable("incomplete_projection")
         # Legacy readers key on names. Limit projection to unambiguous reviewed slugs.
-        for row in (*foods, *recipes):
+        planner_rows: tuple[Food | Recipe, ...] = (*foods, *recipes)
+        for row in planner_rows:
             if row.name != row.key or any(";" in f or f.strip() != f or not f for f in row.flags):
                 raise Unavailable("lossy_identity")
         with tempfile.TemporaryDirectory() as directory:
@@ -166,7 +167,7 @@ class Snapshots:
         catalog = store.read(generation)
         if catalog.generation != generation:
             raise Unavailable("wrong_generation")
-        fingerprint = digest(catalog)
+        fingerprint: str = digest(catalog)
         raw = catalog.model_dump_json().encode()
         manager = SnapshotManager(self.root)
         target = self.root / fingerprint

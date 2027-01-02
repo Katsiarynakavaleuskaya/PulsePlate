@@ -67,6 +67,11 @@ def rate_limit_fitchef_support_outcome_value() -> str:
     return os.getenv("RATE_LIMIT_FITCHEF_SUPPORT_OUTCOME", "30/minute")
 
 
+# Canonical and deprecated paths invoke the same planner and share a single budget.
+RATE_LIMIT_WEEKLY_PLAN = "10/minute"
+WEEKLY_PLAN_SCOPE = "pro-weekly-plan"
+
+
 # Backward-compat names (existing imports expect these).
 # NOTE: These are captured at import-time; tests that override env must reload this module.
 RATE_LIMIT_INSIGHT = rate_limit_insight_value()
@@ -499,7 +504,7 @@ LimitValue = str | Callable[[], str]
 F = TypeVar("F", bound=Callable[..., Any])
 
 
-def limit_if_available(rate: LimitValue) -> Callable[[F], F]:
+def limit_if_available(rate: LimitValue, *, shared_scope: str | None = None) -> Callable[[F], F]:
     """Conditional rate limit decorator (no-op if limiter is None).
 
     RU: Условный декоратор rate-limit (no-op если limiter недоступен).
@@ -510,6 +515,7 @@ def limit_if_available(rate: LimitValue) -> Callable[[F], F]:
 
     Args:
         rate: Rate limit string (e.g., "10/minute")
+        shared_scope: Optional common counter across aliases of the same operation.
 
     Returns:
         Decorator function
@@ -517,6 +523,8 @@ def limit_if_available(rate: LimitValue) -> Callable[[F], F]:
 
     def decorator(func: F) -> F:
         if limiter is not None and getattr(limiter, "enabled", True):
+            if shared_scope is not None:
+                return cast(F, limiter.shared_limit(rate, scope=shared_scope)(func))
             # Apply real slowapi limit
             return cast(F, limiter.limit(rate)(func))
         # No-op: return function unchanged
@@ -533,6 +541,8 @@ __all__ = [
     "limit_if_available",
     "require_rate_limiting_ready_for_production",
     "RATE_LIMIT_429_RESPONSES",
+    "RATE_LIMIT_WEEKLY_PLAN",
+    "WEEKLY_PLAN_SCOPE",
     "RateLimitErrorResponse",
     "RATE_LIMIT_INSIGHT",
     "RATE_LIMIT_EXPORTS",

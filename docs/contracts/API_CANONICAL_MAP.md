@@ -126,7 +126,7 @@ These routes are the current canonical operator surface.
 
 | Capability | Endpoint | Method | Tier | Notes |
 |---|---|---:|---|---|
-| Weekly meal planning | `/api/v1/pro/meal/weekly` | POST | PRO | Canonical PRO weekly-planning route |
+| Weekly meal planning | `/api/v1/pro/meal/weekly` | POST | PRO | Canonical PRO weekly-planning route. Shares 10 requests/minute per rate-limit client key with the deprecated bridge in the same limiter storage. Excess requests return 429 before generation. |
 | Daily nutrition / plate | `/api/v1/pro/nutrition/daily` | GET | PRO | Canonical PRO nutrition-day route |
 | Nutrition targets | `/api/v1/pro/nutrition/targets` | POST | PRO | Canonical PRO targets route |
 | Generated plate | `/api/v1/pro/nutrition/plate` | POST | PRO | Canonical PRO generated-plate route |
@@ -179,7 +179,7 @@ These routes remain for compatibility and migration. They must not be described 
 
 | Compatibility route | Method | Current tier semantics | Canonical target | Status |
 |---|---:|---|---|---|
-| `/api/v1/premium/plan/week-flexible` | POST | PRO | `/api/v1/pro/meal/weekly` | Deprecated PRO bridge |
+| `/api/v1/premium/plan/week-flexible` | POST | PRO | `/api/v1/pro/meal/weekly` | Deprecated PRO bridge. Shares the canonical weekly-planning limit and 429 response. |
 | `/premium_bmr` | POST | Historical public compatibility | `/api/v1/pro/nutrition/bmr` | Retained pending a separate auth and consumer-sunset decision |
 | `/premium_targets` | POST | Legacy app-client credential | `/api/v1/pro/nutrition/targets` | Retained pending a separate root-alias sunset decision |
 | `/api/v1/premium/plan/week` | POST | VIP | `/api/v1/vip/menu/weekly/plan` | Broken naming compatibility route under deprecated namespace |

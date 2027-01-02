@@ -17,7 +17,8 @@ import logging
 from datetime import date as Date
 from typing import Any, Dict, List, Literal, Optional, TypeAlias, Union, cast
 
-from fastapi import APIRouter, Depends, HTTPException, Query, status
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, status
+from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -27,6 +28,12 @@ from app.schemas.weekly_plan import (
     WeeklyMealPlanResponse,
     require_weekly_plan_payload_shape,
     normalize_weekly_plan_payload,
+)
+from app.security.rate_limit import (
+    RATE_LIMIT_429_RESPONSES,
+    RATE_LIMIT_WEEKLY_PLAN,
+    WEEKLY_PLAN_SCOPE,
+    limit_if_available,
 )
 from app.services import nutrition_targets as nutrition_targets_service
 from app.services.intervention_trigger_engine import build_weekly_plan_next_action
@@ -159,6 +166,8 @@ def _missing_profile_detail(field: str) -> str:
 @router.post(
     "/meal/weekly",
     response_model=ProWeekPlanResponse,
+    name="generate_week_plan",
+    responses=RATE_LIMIT_429_RESPONSES,
     dependencies=[Depends(require_pro_tier)],
     summary="Generate weekly meal plan (PRO tier)",
     description="""
@@ -177,6 +186,13 @@ def _missing_profile_detail(field: str) -> str:
     - Cost estimation
     """,
 )
+@limit_if_available(RATE_LIMIT_WEEKLY_PLAN, shared_scope=WEEKLY_PLAN_SCOPE)
+async def _weekly_plan_route(
+    request: Request, response: Response, req: ProWeekPlanRequest
+) -> Union[ProWeekPlanResponse, JSONResponse]:
+    return await generate_week_plan(req)
+
+
 async def generate_week_plan(req: ProWeekPlanRequest) -> Union[ProWeekPlanResponse, JSONResponse]:
     """Generate weekly meal plan with PRO tier features.
 
@@ -244,7 +260,8 @@ async def generate_week_plan(req: ProWeekPlanRequest) -> Union[ProWeekPlanRespon
         normalized_week = normalize_weekly_plan_payload(validated_week)
         return ProWeekPlanResponse(**normalized_week)
 
-    result = run_weekly_pipeline_guarded(
+    result = await run_in_threadpool(
+        run_weekly_pipeline_guarded,
         generation_fn=build_week,
         postprocess_fn=_postprocess_week,
         generation_kwargs={

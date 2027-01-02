@@ -12,14 +12,14 @@ for nutrient deficiencies.
 from __future__ import annotations
 
 from dataclasses import dataclass
+from fractions import Fraction
 import math
 import warnings
 from typing import Any, Dict, List, NotRequired, TypedDict
 
-from .food_db_new import MICRO_KEYS, FoodDB
+from .food_db_new import MICRO_KEYS, FoodDB, as_number, display_quantity, quantity
 from .meal_i18n import Language, translate_tip
-from .recipe_db_new import Meal as RMeal
-from .recipe_db_new import RecipeDB
+from .recipe_db_new import Portion, RecipeDB, WeekNutrition
 
 
 @dataclass
@@ -53,14 +53,8 @@ class PlateDayTargets(TypedDict):
     activity_week: NotRequired[Dict[str, int]]
 
 
-def _percent(got: Any, need: Any) -> float:
-    got_f = _coerce_float(got)
-    need_f = _coerce_float(need)
-
-    if got_f is None or need_f is None or need_f <= 0:
-        return 0.0
-
-    return min(200.0, 100.0 * got_f / need_f)
+def _percent(got: Fraction, need: float) -> Fraction:
+    return min(Fraction(200), 100 * got / quantity(need)) if need else Fraction()
 
 
 _DB_MICRO_TO_ALIAS: Dict[str, str] = {
@@ -82,7 +76,7 @@ def _coerce_float(value: Any) -> float | None:
         return None
     try:
         f = float(value)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return None
     if not math.isfinite(f):
         return None
@@ -111,6 +105,163 @@ def _normalize_micro_targets(micro_targets: Any) -> Dict[str, float]:
     return normalized
 
 
+@dataclass(slots=True)
+class CalculatedDay:
+    """Carry exact weekly inputs separately from the serializable day."""
+
+    meals: list[Portion]
+    kcal: Fraction
+    macros: dict[str, Fraction]
+    micros: dict[str, Fraction]
+    coverage: dict[str, Fraction]
+    tips: list[str]
+    cost: Fraction
+
+    def public_plan(self) -> DayPlan:
+        out_meals = []
+        for portion in self.meals:
+            meal = portion.meal()
+            item: dict[str, object] = {
+                "title": meal.title,
+                "title_translated": meal.title_translated,
+                "grams": meal.grams,
+                "kcal": meal.kcal,
+                "macros": meal.macros,
+                "micros": meal.micros,
+            }
+            if portion.price_est is not None:
+                item["price_est"] = portion.price_est
+            out_meals.append(item)
+        return DayPlan(
+            meals=out_meals,
+            kcal=round(self.kcal),
+            macros={key: as_number(value, 1) for key, value in self.macros.items()},
+            micros={key: display_quantity(value) for key, value in self.micros.items()},
+            coverage={key: as_number(value, 1) for key, value in self.coverage.items()},
+            tips=list(self.tips),
+            total_cost=as_number(self.cost, 2),
+        )
+
+
+def _booster(
+    donor: str, fooddb: FoodDB, lang: Language, budget: int, remaining: Fraction
+) -> Portion | None:
+    food = fooddb.get_food(donor)
+    if food is None or remaining <= 0:
+        return None
+    reference = _coerce_float(food.per_g)
+    if reference is None or reference <= 0:
+        return None
+    per_g = quantity(reference)
+    macros = {
+        "protein_g": quantity(food.protein_g),
+        "fat_g": quantity(food.fat_g),
+        "carbs_g": quantity(food.carbs_g),
+        "fiber_g": quantity(food.fiber_g),
+    }
+    energy = (macros["protein_g"] + macros["carbs_g"]) * 4 + macros["fat_g"] * 9
+    if not energy:
+        return None
+    grams = min(Fraction(200), max(Fraction(30), budget * per_g / energy))
+    grams = min(grams, remaining * per_g / energy)
+    ratio = grams / per_g
+    kcal = energy * ratio
+    if round(kcal) <= 0 or grams < 5:
+        return None
+    return Portion(
+        title=f"booster_{donor}",
+        title_translated=f"booster_{fooddb.get_translated_food_name(donor, lang)}",
+        grams={donor: grams},
+        kcal=kcal,
+        macros={key: value * ratio for key, value in macros.items()},
+        micros={key: quantity(food.micros.get(key, 0.0)) * ratio for key in MICRO_KEYS},
+    )
+
+
+def calculate_day(
+    targets: PlateDayTargets,
+    diet_flags: List[str],
+    lang: Language,
+    fooddb: FoodDB,
+    recipedb: RecipeDB,
+    *,
+    week: WeekNutrition | None = None,
+) -> CalculatedDay:
+    """Accumulate exact contributions, then independently project the public day."""
+    micro_targets = _normalize_micro_targets(targets.get("micro", {}))
+    goal = quantity(targets["kcal"])
+    if not goal:
+        raise ValueError("Energy goal must be positive")
+    meals: list[Portion] = []
+    total_kcal = Fraction()
+    cost = Fraction()
+    macros = dict.fromkeys(("protein_g", "fat_g", "carbs_g", "fiber_g"), Fraction())
+    micros = dict.fromkeys(MICRO_KEYS, Fraction())
+
+    def add(portion: Portion) -> None:
+        nonlocal total_kcal, cost
+        meals.append(portion)
+        total_kcal += portion.kcal
+        if portion.price_est is not None:
+            cost += quantity(portion.price_est)
+        for key in macros:
+            macros[key] += portion.macros[key]
+        for key in micros:
+            micros[key] += portion.micros.get(key, Fraction())
+
+    def coverage() -> dict[str, Fraction]:
+        return {key: _percent(value, micro_targets.get(key, 0.0)) for key, value in micros.items()}
+
+    for index, share in enumerate((25, 35, 30, 10)):
+        recipe = recipedb.pick_base_recipe(diet_flags, index)
+        if recipe is None:
+            continue
+        kcal_goal = goal * share / 100
+        if week is not None and type(recipedb) is RecipeDB:
+            portion = recipedb.scale_portion(recipe, kcal_goal, lang, week=week)
+        elif hasattr(recipedb, "scale_portion"):
+            portion = recipedb.scale_portion(recipe, kcal_goal, lang)
+        else:
+            # Older providers expose only a Meal. Keep supplied values and optional estimates.
+            meal = recipedb.scale_recipe_to_kcal(recipe, int(kcal_goal), lang, prefer_fiber=True)
+            kcal = _coerce_float(meal.kcal)
+            if kcal is None or kcal <= 0:
+                reason = "non-numeric" if kcal is None else "non-positive"
+                warnings.warn(
+                    f"Skipping meal with {reason} kcal from scaler", RuntimeWarning, stacklevel=2
+                )
+                continue
+            portion = Portion(
+                title=meal.title,
+                title_translated=meal.title_translated,
+                grams={key: quantity(value) for key, value in meal.grams.items()},
+                kcal=quantity(kcal),
+                macros={key: quantity(value) for key, value in meal.macros.items()},
+                micros={key: quantity(value) for key, value in meal.micros.items()},
+                price_est=_coerce_float(getattr(meal, "price_est", None)),
+            )
+        if portion.kcal:
+            add(portion)
+
+    tips: list[str] = []
+    budget = int(goal / 20)
+    tolerance = round(goal * 15 / 100)
+    # Preserve the original decision order against the pre-booster coverage snapshot.
+    for key, percent in coverage().items():
+        if percent >= 80:
+            continue
+        donor = fooddb.pick_booster_for(key, diet_flags)
+        if not donor:
+            continue
+        remaining = tolerance - max(Fraction(), total_kcal - goal)
+        extra = _booster(donor, fooddb, lang, budget, remaining)
+        if extra is not None:
+            add(extra)
+            tips.append(translate_tip(lang, f"low_{key}", donor))
+
+    return CalculatedDay(meals, total_kcal, macros, micros, coverage(), tips, cost)
+
+
 def build_plate_day(
     targets: PlateDayTargets,
     diet_flags: List[str],
@@ -118,186 +269,5 @@ def build_plate_day(
     fooddb: FoodDB,
     recipedb: RecipeDB,
 ) -> DayPlan:
-    """Build a day plan from plate targets.
-
-    Args:
-        targets: Daily targets (kcal required, micro/macros optional).
-        diet_flags: Dietary flags for recipe selection.
-        lang: Language code.
-        fooddb: Food database accessor.
-        recipedb: Recipe database accessor.
-    """
-    micro_targets = _normalize_micro_targets(targets.get("micro", {}))
-    splits = [0.25, 0.35, 0.30, 0.10]
-    kcal_split = [int(targets["kcal"] * s) for s in splits]
-
-    meals: List[RMeal] = []
-    total_kcal = 0.0
-    macros_sum = {"protein_g": 0.0, "fat_g": 0.0, "carbs_g": 0.0, "fiber_g": 0.0}
-    micros_sum = {k: 0.0 for k in MICRO_KEYS}
-
-    for i, kcal_goal in enumerate(kcal_split):
-        r = recipedb.pick_base_recipe(diet_flags, i)
-        if r is None:
-            continue
-        m = recipedb.scale_recipe_to_kcal(r, kcal_goal, lang, prefer_fiber=True)
-
-        raw_kcal = getattr(m, "kcal", None)
-        m_kcal = _coerce_float(raw_kcal)
-
-        if m_kcal is None:
-            # RU/EN: Invalid kcal from recipe scaler. This should not happen in production data.
-            # We warn (observability) and skip to keep the engine robust (tests may use MagicMock).
-            warnings.warn(
-                f"Skipping meal with non-numeric kcal from scaler: {raw_kcal!r}",
-                RuntimeWarning,
-                stacklevel=2,
-            )
-            continue
-
-        if m_kcal <= 0:
-            # RU/EN: kcal <= 0 is invalid for a meal; warn and skip to avoid hiding data issues silently.
-            warnings.warn(
-                f"Skipping meal with non-positive kcal from scaler: {m_kcal}",
-                RuntimeWarning,
-                stacklevel=2,
-            )
-            continue
-
-        # Normalize kcal on the meal object to avoid divergence between totals and meal fields.
-        try:
-            # keep type consistent with other code paths (int kcal)
-            m.kcal = int(round(m_kcal))
-        except (TypeError, AttributeError):
-            # Immutable/magic mock meals may reject assignment; totals still use m_kcal.
-            pass
-
-        meals.append(m)
-        total_kcal += m_kcal
-        for k in macros_sum:
-            macros_sum[k] += m.macros[k]
-        for mk in MICRO_KEYS:
-            micros_sum[mk] += m.micros.get(mk, 0.0)
-
-    # покрытие микро до бустеров
-    cov = {k: _percent(micros_sum[k], micro_targets.get(k, 0.0)) for k in MICRO_KEYS}
-    tips: List[str] = []
-
-    # бустеры для провалов <80%
-    kcal_limit = int(0.05 * targets["kcal"])
-    tolerance = int(round(0.15 * targets["kcal"]))
-    for mk, pct in cov.items():
-        if pct < 80.0:
-            donor = fooddb.pick_booster_for(mk, diet_flags)
-            if not donor:
-                continue
-            fi = fooddb.get_food(donor)
-            if fi is None:
-                continue
-            # Safely coerce macros to float (handles MagicMock/None/invalid values)
-            protein_g = _coerce_float(fi.protein_g) or 0.0
-            carbs_g = _coerce_float(fi.carbs_g) or 0.0
-            fat_g = _coerce_float(fi.fat_g) or 0.0
-            fiber_g = _coerce_float(fi.fiber_g) or 0.0
-            per_g = _coerce_float(fi.per_g) or 100.0
-            if per_g <= 0:
-                per_g = 100.0
-            # подберем минимальную порцию, чтобы попасть ≤ лимита kcal
-            # грубо прикинем из соотношений 4/9 ккал на г белков/углей и жир
-            # возьмем порцию 100 г и масштабируем:
-            kcal_100 = protein_g * 4 + carbs_g * 4 + fat_g * 9
-            if kcal_100 <= 0:
-                continue
-            grams = min(200.0, max(30.0, (kcal_limit / kcal_100) * 100.0))
-            # собираем "мини-блюдо"
-            raw_macros = {
-                "protein_g": protein_g * (grams / per_g),
-                "fat_g": fat_g * (grams / per_g),
-                "carbs_g": carbs_g * (grams / per_g),
-                "fiber_g": fiber_g * (grams / per_g),
-            }
-            raw_kcal = (
-                raw_macros["protein_g"] * 4 + raw_macros["carbs_g"] * 4 + raw_macros["fat_g"] * 9
-            )
-            if raw_kcal <= 0:
-                continue  # pragma: no cover
-
-            allowed_above = tolerance - max(0.0, total_kcal - targets["kcal"])
-            if allowed_above <= 0:
-                continue
-
-            if raw_kcal > allowed_above:
-                ratio = allowed_above / raw_kcal
-                if ratio <= 0:
-                    continue  # pragma: no cover
-                grams *= ratio
-                raw_macros = {k: v * ratio for k, v in raw_macros.items()}
-                raw_kcal *= ratio
-            m_kcal = int(round(raw_kcal))
-            if m_kcal <= 0 or grams < 5.0:
-                continue
-
-            m_micros = {
-                k: (_coerce_float(fi.micros.get(k, 0.0)) or 0.0) * (grams / per_g)
-                for k in MICRO_KEYS
-            }
-            # Get translated booster food name
-            translated_donor = fooddb.get_translated_food_name(donor, lang)
-            meals.append(
-                RMeal(
-                    title=f"booster_{donor}",
-                    title_translated=f"booster_{translated_donor}",
-                    grams={donor: round(grams, 1)},
-                    kcal=m_kcal,
-                    macros={k: round(v, 1) for k, v in raw_macros.items()},
-                    micros={k: round(v, 1) for k, v in m_micros.items()},
-                )
-            )
-            total_kcal += m_kcal
-            for k in macros_sum:
-                macros_sum[k] += raw_macros[k]
-            for k in MICRO_KEYS:
-                micros_sum[k] += m_micros.get(k, 0.0)
-            # Use translated tip
-            tip_key = f"low_{mk}"
-            tips.append(translate_tip(lang, tip_key, donor))
-
-    cov = {k: _percent(micros_sum[k], micro_targets.get(k, 0.0)) for k in MICRO_KEYS}
-
-    out_meals = []
-    for m in meals:
-        meal_dict = {
-            "title": m.title,
-            "title_translated": m.title_translated,
-            "grams": m.grams,
-            "kcal": m.kcal,
-            "macros": m.macros,
-            "micros": m.micros,
-        }
-        # Optionally propagate estimated price if provided by recipe scaler
-        price_est = getattr(m, "price_est", None)
-        if price_est is not None:
-            meal_dict["price_est"] = price_est
-        out_meals.append(meal_dict)
-
-    # Calculate total cost (simplified - just sum of meal costs)
-    total_cost = 0.0
-    for meal in out_meals:
-        price_est = meal.get("price_est", 0.0)
-        if isinstance(price_est, (int, float)):
-            total_cost += float(price_est)
-        elif isinstance(price_est, str):
-            try:
-                total_cost += float(price_est)
-            except ValueError:
-                pass  # Skip invalid price strings
-
-    return DayPlan(
-        meals=out_meals,
-        kcal=int(round(total_kcal)),
-        macros={k: round(v, 1) for k, v in macros_sum.items()},
-        micros={k: round(v, 1) for k, v in micros_sum.items()},
-        coverage={k: round(v, 1) for k, v in cov.items()},
-        tips=tips,
-        total_cost=round(total_cost, 2),
-    )
+    """Build a public day without exposing the internal aggregation inputs."""
+    return calculate_day(targets, diet_flags, lang, fooddb, recipedb).public_plan()
