@@ -237,3 +237,27 @@ def test_unchanged_scheduled_usda_refresh_advances_only_shared_due_time(
             await other.update_manager.close()
 
     asyncio.run(scenario())
+
+
+def test_force_update_never_logs_an_arbitrary_source(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    import logging
+    from core.food_apis import scheduler
+    from core.food_apis.update_manager import DatabaseUpdateManager
+
+    _use_local_lease(monkeypatch)
+
+    def create_manager(*, update_interval_hours: int) -> DatabaseUpdateManager:
+        return DatabaseUpdateManager(tmp_path, update_interval_hours=update_interval_hours)
+
+    monkeypatch.setattr(scheduler, "DatabaseUpdateManager", create_manager)
+    instance = scheduler.DatabaseUpdateScheduler(install_signal_handlers=False)
+    marker = "private-operator-query"
+    try:
+        with caplog.at_level(logging.INFO):
+            result = asyncio.run(instance.force_update(marker))
+        assert not result[marker].success
+        assert marker not in caplog.text
+    finally:
+        asyncio.run(instance.update_manager.close())

@@ -182,8 +182,12 @@ uses a separate same-directory atomic replacement. A failed metadata write
 triggers bounded restoration of earlier bytes. Loss of the process between
 replacements or a failure during restoration can leave inconsistent state.
 Stop updates and verify the retained source, record count and checksum before
-recovery. OFF uses its own validated snapshots and retention policy
-(`tests/edges/test_food_snapshot_recovery.py:1116`).
+recovery. Weekly reads return the existing unavailable-data result while
+a writer holds the directory. This avoids using an uncommitted file or
+waiting for an upstream request. Keep the previously active version when
+retention allows a single historical restore point. OFF uses independent
+validated snapshots (`tests/edges/test_food_snapshot_recovery.py:1148`,
+`tests/edges/test_food_snapshot_recovery.py:3467`).
 
 ---
 

@@ -3977,6 +3977,19 @@ Entries are sorted by priority, then theme, then title. Theme uses `Area:` when 
     - Run the exact node, its scheduler-focused cohort, and the applicable
       repository policy/pre-commit gates with no unawaited-coroutine warning
 
+<a id="ledger-p1-ordinary-food-search-identity"></a>
+- [ ] P1: Require provider identity evidence for ordinary search enrichment
+  - Owner: @katsiaryna_kavaleuskaya (Food Data / Backend)
+  - Priority: P1 (nutrition provenance)
+  - Target PR: PR-TBD-FOOD-SEARCH-IDENTITY
+  - Reason: The owner separated ordinary search from the exact weekly cache.
+    Text similarity alone cannot prove that a branded product matches a USDA record.
+  - Links: [Review finding](https://github.com/Katsiarynakavaleuskaya/PulsePlate/pull/2269#discussion_r3760699427)
+    and [weekly cache boundary](#ledger-p1-weekly-plan-cold-cache-external-food-boundary).
+  - DoD: Verify equivalence before attaching secondary nutrients, tags or regions.
+    Preserve source preference, distinct enrichment provenance and the USDA-empty
+    fallback. Test unrelated branded hits, ambiguous variants and matching products.
+
 <a id="ledger-p1-external-food-source-policy-enforcement"></a>
 - [ ] P1: External food-source operating policy enforcement follow-through
   - Owner: @katsiaryna_kavaleuskaya

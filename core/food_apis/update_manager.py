@@ -64,6 +64,7 @@ from .unified_db import (
     _cache_publication,
     _restore_exact_file_state,
     _sync_directory,
+    _same_json,
     _MAX_SNAPSHOT_BYTES as _MAX_SNAPSHOT_BYTES,
 )
 from .usda_client import USDAClient
@@ -454,7 +455,7 @@ class DatabaseUpdateManager:
                 temporary_file.flush()
                 os.fsync(temporary_file.fileno())
 
-            if _read_snapshot(temporary_path) != data:
+            if not _same_json(_read_snapshot(temporary_path), data):
                 raise CommonFoodsCacheAdmissionError(
                     "Database versions staged content is inconsistent"
                 )
@@ -610,13 +611,13 @@ class DatabaseUpdateManager:
         """
         start_time = now_utc()
 
-        if source == "usda" and force and not refresh_usda_cache:
-            result = self._inspect_usda_snapshot()
-        elif source == "usda" or (source == "openfoodfacts" and self.off_client and OFF_AVAILABLE):
+        if source == "usda" or (source == "openfoodfacts" and self.off_client and OFF_AVAILABLE):
             try:
                 async with _cache_publication(self.cache_dir.path, managed=True):
                     self._check_persisted_versions()
-                    if source == "usda":
+                    if source == "usda" and force and not refresh_usda_cache:
+                        result = self._inspect_usda_snapshot()
+                    elif source == "usda":
                         result = await self._update_usda_database(
                             force, force_refresh=refresh_usda_cache
                         )
@@ -1213,8 +1214,7 @@ class DatabaseUpdateManager:
                     existing_foods = UnifiedFoodDatabase._validate_common_foods_envelope(
                         _read_snapshot(backup_file)
                     )
-                    existing_mapping = {name: asdict(food) for name, food in existing_foods.items()}
-                    if existing_mapping != canonical_mapping:
+                    if self._snapshot_checksum(existing_foods) != canonical_checksum:
                         raise CommonFoodsCacheAdmissionError(
                             "Existing USDA backup conflicts with canonical disk truth"
                         )
@@ -1340,10 +1340,11 @@ class DatabaseUpdateManager:
                 os.fsync(temporary_file.fileno())
 
             staged = self._validate_backup_payload(source, _read_snapshot(temporary_path))
-            if staged != foods:
+            if self._snapshot_checksum(staged) != self._snapshot_checksum(foods):
                 raise CommonFoodsCacheAdmissionError("Staged backup differs from source")
-            prior_target_exists = backup_file.exists()
-            prior_target_bytes = _read_snapshot_bytes(backup_file) if prior_target_exists else b""
+            previous = _read_regular_bytes(backup_file, _MAX_SNAPSHOT_BYTES)
+            prior_target_exists = previous is not None
+            prior_target_bytes = previous or b""
             os.replace(temporary_path, backup_file)
             temporary_path = None
             try:
@@ -1435,13 +1436,13 @@ class DatabaseUpdateManager:
             logger.warning("Backup retention failed; category=%s", type(exc).__name__)
 
     async def _cleanup_old_backups(self, source: str) -> None:
-        """Retain historical versions separately from the active OFF source snapshot."""
+        """Keep each active snapshot outside the historical retention count."""
         try:
             cache_dir = self._resolve_backup_path(source, None)
             backup_pattern = f"{source}_backup_*.json"
             backup_files: list[Path] = []
             prefix = f"{source}_backup_"
-            active = self.versions.get(source) if source == "openfoodfacts" else None
+            active = self.versions.get(source)
             for candidate in cache_dir.glob(backup_pattern):
                 version = candidate.name[len(prefix) : -len(".json")]
                 if active is not None and version == active.version:
@@ -1456,8 +1457,16 @@ class DatabaseUpdateManager:
                     )
                     continue
 
-            # Sort by modification time (newest first)
-            backup_files.sort(key=lambda f: (f.stat().st_mtime_ns, f.name), reverse=True)
+            # The previous active version can be older than the requested rollback.
+            previous = active.metadata.get("rolled_back_from") if active else None
+            backup_files.sort(
+                key=lambda item: (
+                    item.name[len(prefix) : -len(".json")] == previous,
+                    item.stat().st_mtime_ns,
+                    item.name,
+                ),
+                reverse=True,
+            )
             # Remove old backups beyond the limit
             for old_backup in backup_files[self.max_rollback_versions :]:
                 old_backup.unlink()

@@ -338,7 +338,7 @@ class DatabaseUpdateScheduler:
             results: dict[str, UpdateResult] = {}
 
             if source:
-                logger.info("Force updating %s...", source)
+                logger.info("Processing a single manual food update")
                 result = await self.update_manager.update_database(source, force=True)
                 results[source] = result
             else:

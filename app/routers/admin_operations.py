@@ -86,7 +86,8 @@ async def debug_env() -> JSONResponse:
     include_in_schema=False,
 )
 async def admin_status() -> dict[str, str]:
-    return await service.admin_status()
+    result: dict[str, str] = await service.admin_status()
+    return result
 
 
 @router.post(
@@ -95,7 +96,8 @@ async def admin_status() -> dict[str, str]:
     include_in_schema=False,
 )
 async def cleanup_expired_logs(data_class: str | None = None) -> dict[str, Any]:
-    return await service.cleanup_expired_logs(data_class=data_class)
+    result: dict[str, Any] = await service.cleanup_expired_logs(data_class=data_class)
+    return result
 
 
 @router.get(
@@ -133,4 +135,7 @@ async def check_for_updates() -> JSONResponse:
 async def rollback_database(
     source: str, target_version: str, _operator: None = Depends(require_food_update_admin)
 ) -> dict[str, Any]:
-    return await service.rollback_database(source=source, target_version=target_version)
+    result: dict[str, Any] = await service.rollback_database(
+        source=source, target_version=target_version
+    )
+    return result

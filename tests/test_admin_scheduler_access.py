@@ -1746,6 +1746,15 @@ def test_food_writes_require_independent_unambiguous_operator_credentials(
         [app, ("Authorization", "Bearer  " + key)],
     ):
         deny(headers)
+    for raw_headers in (
+        [(b"x-api-key", b"invalid-\xff"), (b"authorization", auth[1].encode("ascii"))],
+        [(b"x-api-key", key.encode("ascii")), (b"authorization", b"Bearer " + b"\xff" * 32)],
+    ):
+        response = client.post(path, headers=raw_headers, params=params)
+        assert response.status_code == 403
+        assert response.headers["content-type"].startswith("application/json")
+        assert response.json() == {"detail": "Forbidden"}
+        service.assert_not_awaited()
     for token in ("", " ", "short", key, key.replace("-", "_"), "x" * 257, "é" * 32):
         monkeypatch.setenv("FOOD_UPDATE_ADMIN_TOKEN", token)
         deny([app, auth])

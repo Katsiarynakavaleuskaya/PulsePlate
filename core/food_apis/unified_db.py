@@ -333,6 +333,26 @@ async def _cache_publication(directory: Path, *, managed: bool) -> AsyncIterator
         os.close(fd)
 
 
+def _read_committed_snapshot(path: Path) -> object:
+    """Never expose a writer's provisional bytes or wait for provider I/O."""
+    descriptor = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        try:
+            fcntl.flock(descriptor, fcntl.LOCK_SH | fcntl.LOCK_NB)
+        except BlockingIOError:
+            return _MISSING
+        return _read_cache_document(path)
+    finally:
+        os.close(descriptor)
+
+
+def _same_json(left: object, right: object) -> bool:
+    """Preserve JSON number types as well as value when comparing persisted data."""
+    return json.dumps(left, sort_keys=True, allow_nan=False) == json.dumps(
+        right, sort_keys=True, allow_nan=False
+    )
+
+
 def _sync_directory(directory: Path) -> None:
     descriptor = os.open(directory, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
     try:
@@ -941,10 +961,12 @@ class UnifiedFoodDatabase:
         return None
 
     @classmethod
-    def _admit_existing(cls, path: Path) -> Dict[str, UnifiedFoodItem] | None:
+    def _admit_existing(
+        cls, path: Path, *, locked: bool = False
+    ) -> Dict[str, UnifiedFoodItem] | None:
         """Only an absent snapshot can start cold acquisition."""
         try:
-            document = _read_cache_document(path)
+            document = _read_cache_document(path) if locked else _read_committed_snapshot(path)
             if document is _MISSING:
                 return None
             return cls._validate_common_foods_envelope(document)
@@ -992,7 +1014,7 @@ class UnifiedFoodDatabase:
                         "Common-food acquisition is cooling down after a recent failure"
                     )
 
-                current = self._admit_existing(cache_file)
+                current = self._admit_existing(cache_file, locked=True)
                 if current is not None and (
                     not force_refresh
                     or self._common_foods_publication_generation != observed_publication_generation
@@ -1345,7 +1367,7 @@ class UnifiedFoodDatabase:
 
             staged = _read_cache_document(temporary_path)
             cls._validate_common_foods_envelope(staged)
-            if staged != envelope:
+            if not _same_json(staged, envelope):
                 raise CommonFoodsCacheAdmissionError("Common-food staged content is inconsistent")
             if cache_file.is_symlink() or (cache_file.exists() and not cache_file.is_file()):
                 raise CommonFoodsCacheAdmissionError("Common-food cache path is not a regular file")
@@ -1450,7 +1472,7 @@ def get_cached_common_foods_snapshot() -> Dict[str, UnifiedFoodItem]:
         return _reject_cached_common_foods("instance_unconfigured")
     cache_file = instance.cache_dir / "common_foods.json"
     try:
-        envelope = _read_cache_document(cache_file)
+        envelope = _read_committed_snapshot(cache_file)
         if envelope is _MISSING:
             return _reject_cached_common_foods("cache_file_missing")
         return UnifiedFoodDatabase._validate_common_foods_envelope(envelope)

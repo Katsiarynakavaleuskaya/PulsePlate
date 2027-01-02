@@ -19,6 +19,7 @@ from tests.helpers.fast_update_stubs import make_common_food_item, make_common_f
 
 if TYPE_CHECKING:
     from core.food_apis.unified_db import UnifiedFoodItem
+    from core.food_apis.update_manager import DatabaseUpdateManager, DatabaseVersion
 
 
 @pytest.fixture(autouse=True)
@@ -74,6 +75,27 @@ def _off_backup_item(index: int) -> "UnifiedFoodItem":
     from core.food_apis.unified_db import UnifiedFoodItem
 
     return UnifiedFoodItem.from_off_item(_admissible_off_food_fixture(str(index)))
+
+
+def _establish_version(manager: "DatabaseUpdateManager", source: str) -> "DatabaseVersion":
+    """Install valid current bytes so a negative test actually reaches its requested target."""
+    from core.food_apis.update_manager import DatabaseVersion
+
+    if source == "usda":
+        envelope = make_common_foods_envelope()
+        (manager.unified_db.cache_dir / "common_foods.json").write_text(
+            json.dumps(envelope), encoding="utf-8"
+        )
+        rows = envelope["items"]
+    else:
+        rows = {"entry": asdict(_off_backup_item(99))}
+        manager._write_backup_snapshot(source, "v1", rows)
+    version = DatabaseVersion(
+        source, "v1", "2026-08-11T00:00:00+00:00", len(rows), manager._calculate_checksum(rows), {}
+    )
+    manager.versions[source] = version
+    manager._save_versions()
+    return version
 
 
 class TestFoodSnapshotRecovery:
@@ -940,7 +962,7 @@ class TestFoodSnapshotRecovery:
 
         assert backup_file.read_bytes() == backup_bytes
 
-    @pytest.mark.parametrize("existing_shape", ["malformed", "conflicting"])
+    @pytest.mark.parametrize("existing_shape", ["malformed", "conflicting", "number-type"])
     def test_existing_invalid_usda_backup_is_rejected_without_byte_change(
         self,
         tmp_path: Path,
@@ -980,7 +1002,16 @@ class TestFoodSnapshotRecovery:
             backup_bytes = b'{"malformed":'
         else:
             conflicting_items = json.loads(json.dumps(established_items))
-            conflicting_items[next(iter(COMMON_FOODS_MANIFEST))]["name"] = "Conflicting USDA row"
+            selected = conflicting_items[next(iter(COMMON_FOODS_MANIFEST))]
+            if existing_shape == "number-type":
+                selected["cost_per_100g"] = 1
+                assert conflicting_items == established_items
+                assert (
+                    manager._calculate_checksum(conflicting_items)
+                    != manager.versions["usda"].checksum
+                )
+            else:
+                selected["name"] = "Conflicting USDA row"
             backup_bytes = json.dumps({**envelope, "items": conflicting_items}).encode()
         backup_file.write_bytes(backup_bytes)
 
@@ -1088,7 +1119,7 @@ class TestFoodSnapshotRecovery:
         self, tmp_path: Path, source: str
     ) -> None:
         from core.food_apis.unified_db import CommonFoodsCacheAdmissionError
-        from core.food_apis.update_manager import DatabaseUpdateManager, DatabaseVersion
+        from core.food_apis.update_manager import DatabaseUpdateManager
 
         manager = DatabaseUpdateManager(cache_dir=tmp_path)
         usda = _admissible_common_food_fixture(91)
@@ -1105,13 +1136,14 @@ class TestFoodSnapshotRecovery:
         assert not file.exists()
         file.write_text(json.dumps(mixed), encoding="utf-8")
         before = file.read_bytes()
-        current = DatabaseVersion(source, "v1", "2026-08-11T00:00:00+00:00", 1, "v1", {})
-        manager.versions[source] = current
-        assert asyncio.run(manager._load_backup(source, "mixed")) == {}
-        assert not asyncio.run(manager.rollback_database(source, "mixed"))
+        current = _establish_version(manager, source)
+        version_bytes = manager.versions_file.read_bytes()
+        with patch.object(manager, "_load_backup", wraps=manager._load_backup) as read:
+            assert not asyncio.run(manager.rollback_database(source, "mixed"))
+            read.assert_awaited_once_with(source, "mixed")
         assert manager.versions[source] is current
         assert file.read_bytes() == before
-        assert not manager.versions_file.exists()
+        assert manager.versions_file.read_bytes() == version_bytes
 
     def test_off_rollback_keeps_active_snapshot_outside_retention(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
@@ -1547,7 +1579,14 @@ class TestFoodSnapshotRecovery:
         parent_descriptor = fsync_events[-1][1]
         assert parent_descriptor is not None
         # Descriptor-bound reads close their parent directories before publication.
-        assert [event[0] for event in events] == ["fsync", "close", "replace", "fsync", "close"]
+        assert [event[0] for event in events] == [
+            "fsync",
+            "close",
+            "close",
+            "replace",
+            "fsync",
+            "close",
+        ]
         assert events[-2:] == [
             ("fsync", parent_descriptor),
             ("close", parent_descriptor),
@@ -1746,23 +1785,17 @@ class TestFoodSnapshotRecovery:
         tmp_path: Path,
         monkeypatch: pytest.MonkeyPatch,
     ) -> None:
-        from core.food_apis.update_manager import DatabaseUpdateManager, DatabaseVersion
+        from core.food_apis.update_manager import DatabaseUpdateManager
 
         manager = DatabaseUpdateManager(cache_dir=tmp_path)
-        established = DatabaseVersion(
-            source="openfoodfacts",
-            version="established-v1",
-            last_updated="2026-08-11T00:00:00+00:00",
-            record_count=1,
-            checksum="established-checksum",
-            metadata={},
-        )
-        manager.versions["openfoodfacts"] = established
+        established = _establish_version(manager, "openfoodfacts")
         (tmp_path / "openfoodfacts_backup_empty.json").write_text("{}", encoding="utf-8")
         save_versions = MagicMock()
         monkeypatch.setattr(manager, "_save_versions", save_versions)
 
-        success = asyncio.run(manager.rollback_database("openfoodfacts", "empty"))
+        with patch.object(manager, "_load_backup", wraps=manager._load_backup) as read:
+            success = asyncio.run(manager.rollback_database("openfoodfacts", "empty"))
+            read.assert_awaited_once_with("openfoodfacts", "empty")
 
         assert success is False
         assert manager.versions["openfoodfacts"] is established
@@ -3436,3 +3469,134 @@ def test_reconstructed_off_snapshot_owns_nested_evidence(tmp_path: Path) -> None
         assert isinstance(evidence, dict) and evidence["protein_g"] == 7.0
     finally:
         asyncio.run(manager.close())
+
+
+def test_usda_rollback_and_reversal_keep_one_recovery_point(tmp_path: Path) -> None:
+    from core.food_apis.update_manager import DatabaseUpdateManager
+
+    manager = DatabaseUpdateManager(tmp_path, max_rollback_versions=1)
+    _establish_version(manager, "usda")
+    active = tmp_path / "common_foods.json"
+    original = json.loads(active.read_bytes())
+    target = make_common_foods_envelope()
+    target["items"]["spinach"]["name"] = "Earlier spinach"
+    try:
+        asyncio.run(manager._create_backup("usda", "v1"))
+        previous = tmp_path / "usda_backup_v1.json"
+        os.utime(previous, (1, 1))
+        manager._write_backup_snapshot("usda", "earlier", target)
+        assert asyncio.run(manager.rollback_database("usda", "earlier"))
+        committed = manager.versions["usda"]
+        assert json.loads(active.read_bytes()) == target
+        assert {p.name for p in tmp_path.glob("usda_backup_*.json")} == {
+            previous.name,
+            f"usda_backup_{committed.version}.json",
+        }
+        assert asyncio.run(manager.rollback_database("usda", "v1"))
+        assert json.loads(active.read_bytes()) == original
+        assert manager._load_versions()["usda"].checksum == manager._calculate_checksum(
+            original["items"]
+        )
+    finally:
+        asyncio.run(manager.close())
+
+
+@pytest.mark.parametrize("fault", ["malformed", "stale"])
+def test_direct_inspection_fails_closed_without_changing_state(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fault: str
+) -> None:
+    from core.food_apis.update_manager import DatabaseUpdateManager
+
+    path = tmp_path / "database_versions.json"
+    if fault == "malformed":
+        path.write_bytes(b"invalid")
+    manager = DatabaseUpdateManager(tmp_path)
+    if fault == "stale":
+        _establish_version(manager, "usda")
+        path.write_bytes(b"{}")
+    else:
+        (tmp_path / "common_foods.json").write_text(
+            json.dumps(make_common_foods_envelope()), encoding="utf-8"
+        )
+    before = {p.name: p.read_bytes() for p in tmp_path.iterdir()}
+    lookup = AsyncMock()
+    monkeypatch.setattr(manager.unified_db.usda_client, "get_food_details", lookup)
+    try:
+        assert not asyncio.run(manager.update_database("usda", force=True)).success
+        lookup.assert_not_awaited()
+        assert before == {p.name: p.read_bytes() for p in tmp_path.iterdir()}
+    finally:
+        asyncio.run(manager.close())
+
+
+def test_backup_denies_dangling_link_created_during_staging(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from core.food_apis import update_manager
+    from core.food_apis.unified_db import CommonFoodsCacheAdmissionError
+
+    manager = update_manager.DatabaseUpdateManager(tmp_path)
+    _establish_version(manager, "openfoodfacts")
+    before = manager.versions_file.read_bytes()
+    backup = tmp_path / "openfoodfacts_backup_v2.json"
+    missing = tmp_path / "missing"
+    read = update_manager._read_snapshot
+
+    def swap(path: Path) -> object:
+        staged = read(path)
+        assert path.suffix == ".tmp"
+        backup.symlink_to(missing)
+        return staged
+
+    monkeypatch.setattr(update_manager, "_read_snapshot", swap)
+    try:
+        with pytest.raises(CommonFoodsCacheAdmissionError):
+            manager._write_backup_snapshot("openfoodfacts", "v2", {"entry": _off_backup_item(44)})
+        assert backup.is_symlink() and backup.readlink() == missing
+        assert not missing.exists() and not list(tmp_path.glob(".*.tmp"))
+        assert manager.versions_file.read_bytes() == before
+    finally:
+        asyncio.run(manager.close())
+
+
+def test_menu_never_observes_a_version_that_fails_to_commit(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from concurrent.futures import ThreadPoolExecutor
+    from core.food_apis import unified_db
+    from core.food_apis.update_manager import DatabaseUpdateManager
+
+    manager = DatabaseUpdateManager(tmp_path)
+    _establish_version(manager, "usda")
+    reader = unified_db.UnifiedFoodDatabase(str(tmp_path))
+    monkeypatch.setattr(unified_db, "_unified_db_instance", reader)
+    original = unified_db.get_cached_common_foods_snapshot()
+    assert len(original) == 23
+    changed = make_common_foods_envelope()
+    changed["items"]["spinach"]["name"] = "Provisional spinach"
+    monkeypatch.setattr(
+        manager.unified_db, "_acquire_common_foods_envelope", AsyncMock(return_value=changed)
+    )
+    provider = AsyncMock()
+    monkeypatch.setattr(reader.usda_client, "get_food_details", provider)
+    reads: list[dict[str, UnifiedFoodItem]] = []
+    with ThreadPoolExecutor(max_workers=1) as worker:
+
+        def fail_before_commit() -> None:
+            assert json.loads((tmp_path / "common_foods.json").read_bytes()) == changed
+            reads.append(
+                worker.submit(unified_db.get_cached_common_foods_snapshot).result(timeout=2)
+            )
+            raise OSError("metadata failed")
+
+        monkeypatch.setattr(manager, "_save_versions", fail_before_commit)
+        try:
+            result = asyncio.run(manager.update_database("usda", refresh_usda_cache=True))
+            assert not result.success
+            assert reads == [{}]
+            assert unified_db.get_cached_common_foods_snapshot() == original
+            assert manager.versions == manager._load_versions()
+            provider.assert_not_awaited()
+        finally:
+            asyncio.run(reader.close())
+            asyncio.run(manager.close())

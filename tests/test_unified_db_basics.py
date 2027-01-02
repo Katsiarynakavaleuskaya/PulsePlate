@@ -393,10 +393,14 @@ class TestUnifiedCacheAdmission:
         cache = tmp_path / "common_foods.json"
         cache.write_bytes(raw)
         db = UnifiedFoodDatabase(cache_dir=str(tmp_path))
-        with patch.object(db, "search_food", new_callable=AsyncMock) as search:
+        with (
+            patch.object(db, "search_food", new_callable=AsyncMock) as search,
+            patch.object(db.usda_client, "get_food_details", return_value=None) as details,
+        ):
             with pytest.raises(CommonFoodsCacheAdmissionError):
                 asyncio.run(db.get_common_foods_database())
             search.assert_not_awaited()
+            details.assert_not_awaited()
         assert cache.read_bytes() == raw
         asyncio.run(db.close())
 
@@ -421,7 +425,10 @@ class TestUnifiedCacheAdmission:
                 directory = alias
         db = UnifiedFoodDatabase(cache_dir=str(directory))
         monkeypatch.setattr(unified_db_module, "_unified_db_instance", db)
-        with patch.object(db, "search_food", new_callable=AsyncMock) as search:
+        with (
+            patch.object(db, "search_food", new_callable=AsyncMock) as search,
+            patch.object(db.usda_client, "get_food_details", return_value=None) as details,
+        ):
             if kind == "unreadable":
                 native_open = os.open
 
@@ -435,6 +442,7 @@ class TestUnifiedCacheAdmission:
             with pytest.raises(CommonFoodsCacheAdmissionError):
                 asyncio.run(db.get_common_foods_database())
             search.assert_not_awaited()
+            details.assert_not_awaited()
         asyncio.run(db.close())
 
     def test_regular_path_replaced_by_fifo_before_open_is_rejected(
@@ -455,6 +463,7 @@ class TestUnifiedCacheAdmission:
 
         with (
             patch.object(db, "search_food", new_callable=AsyncMock) as search,
+            patch.object(db.usda_client, "get_food_details", return_value=None) as details,
             patch.object(unified_db_module.os, "open", swap_before_open),
         ):
             path.write_text("{}", encoding="utf-8")
@@ -467,6 +476,7 @@ class TestUnifiedCacheAdmission:
             ):
                 asyncio.run(db.get_common_foods_database())
             search.assert_not_awaited()
+            details.assert_not_awaited()
             assert path.is_fifo()
         asyncio.run(db.close())
 
@@ -544,12 +554,16 @@ class TestUnifiedCacheAdmission:
         assert str(rejected.value) == diagnostic
         raw = json.dumps(envelope).encode()
         path.write_bytes(raw)
-        with patch.object(db, "search_food", new_callable=AsyncMock) as search:
+        with (
+            patch.object(db, "search_food", new_callable=AsyncMock) as search,
+            patch.object(db.usda_client, "get_food_details", return_value=None) as details,
+        ):
             assert unified_db_module.get_cached_common_foods_snapshot() == {}
             with pytest.raises(CommonFoodsCacheAdmissionError) as local_failure:
                 asyncio.run(db.get_common_foods_database())
             assert str(local_failure.value) == diagnostic
             search.assert_not_awaited()
+            details.assert_not_awaited()
         assert path.read_bytes() == raw
         asyncio.run(db.close())
 
