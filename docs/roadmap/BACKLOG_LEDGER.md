@@ -1493,19 +1493,22 @@ If it is not recorded here — it does not exist.
     legacy validate/report; no migration or provider switch.
 
 <a id="ledger-p1-ocw-1a-evidence-consumer"></a>
-- [ ] P1: OCW-1A existing Evidence Graph advisory consumer
+- [x] P1: OCW-1A existing Evidence Graph advisory consumer
   - Owner: agent-coordinator / security-auditor / QA / evaluation owner
   - Priority: P1
   - Target PR: [#2487](https://github.com/Katsiarynakavaleuskaya/PulsePlate/pull/2487)
     on `codex/ocw-1a-fitchef-evidence-consumer`.
-  - Status: Open non-draft implementation PR. Frozen capture and assessment
+  - Status: Merged in [#2487](https://github.com/Katsiarynakavaleuskaya/PulsePlate/commit/e48e8dfd9a0a0505c9f0c2654e5157c0e1694008).
+    The closing record lists 56 resolved discussions. Frozen capture and assessment
     cover 16 observations across eight paired synthetic units, with 16
     published reservations and US$2.40 reserved under the approved cap.
-    The actual coordinator consumer replay covers all 16 delivered observations;
-    independent QA and criterion-level acceptance evidence are retained separately
-    from current-head CI/review and terminal closeout. Full individually evidenced
-    acceptance of all 53 criteria, current-head CI/review, merge authorization
-    and terminal same-ID document/archive/owned-cleanup closeout remain open.
+    The coordinator replay covers all 16 delivered observations. The original
+    53 criteria and their individual evidence remain with OCW-1A. This status
+    records implementation closure only.
+  - Successor: [OCW-1B](../evals/FITCHEF_OCW_REPLAY_V1.md) replays synthetic
+    state and evidence transitions offline. The
+    [observed response gaps](#ledger-p1-fitchef-observed-nutrition-response-gaps)
+    and [AC-06 activation](#bayes-adherence-uncertainty) remain separate.
   - Measurement (EN): The immutable provider-blind six-dimension assessment,
     unblinded only after immutable assessment, retains 10 defect, five
     no-change and one data-gap verdicts with unchanged judgments. These are
