@@ -1021,50 +1021,39 @@ def test_version_refresh_offloads_persisted_store_io_from_event_loop(
 
 
 @pytest.mark.parametrize(
-    ("exists_values", "read_values", "loaded_versions", "expected_message"),
+    ("read_values", "expected_message"),
     [
-        ([True], ["[]"], {}, "must be a JSON object"),
-        ([False, True], [], {}, "changed during refresh"),
-        ([True, True], ["{}", OSError("re-read failed")], {}, "could not be revalidated"),
-        ([True, True], ["{}", '{"changed": true}'], {}, "changed during refresh"),
-        (
-            [True, True],
-            ['{"usda": {}}', '{"usda": {}}'],
-            {},
-            "could not be decoded",
-        ),
-    ],
-    ids=[
-        "non-object",
-        "existence-drift",
-        "revalidation-read-error",
-        "content-drift",
-        "loader-empty-fallback",
+        ([b"[]"], "must be a JSON object"),
+        ([None, b"{}"], "changed during refresh"),
+        ([b"{}", OSError("re-read failed")], "could not be revalidated"),
+        ([b"{}", b'{"changed": true}'], "changed during refresh"),
+        ([b'{"usda": {}}', b'{"usda": {}}'], "could not be decoded"),
+        ([b'{"usda": {}, "usda": {}}'], "could not be read"),
     ],
 )
 def test_version_refresh_rejects_unstable_or_undecodable_persisted_state(
-    exists_values: list[bool],
-    read_values: list[str | BaseException],
-    loaded_versions: dict[str, object],
+    read_values: list[bytes | None | BaseException],
     expected_message: str,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
 ) -> None:
-    class _SequencePath:
-        def exists(self) -> bool:
-            return exists_values.pop(0)
+    from core.food_apis import unified_db
 
-        def read_text(self, *, encoding: str) -> str:
-            assert encoding == "utf-8"
-            value = read_values.pop(0)
-            if isinstance(value, BaseException):
-                raise value
-            return value
+    def read(path: Path) -> bytes | None:
+        assert path == tmp_path / "database_versions.json"
+        value = read_values.pop(0)
+        if isinstance(value, BaseException):
+            raise value
+        return value
+
+    monkeypatch.setattr(unified_db, "_read_regular_bytes", read)
 
     class _Manager:
         versions: dict[str, object] = {}
-        versions_file = _SequencePath()
+        versions_file = tmp_path / "database_versions.json"
 
         def _load_versions(self) -> dict[str, object]:
-            return loaded_versions
+            return {}
 
     with pytest.raises(
         scheduler_runtime.VersionStateRefreshError,
@@ -1253,8 +1242,8 @@ def test_lease_refresh_preserves_sequential_manager_version_metadata(
             source=source,
             version=version,
             last_updated="2026-08-01T00:00:00+00:00",
-            record_count=1,
-            checksum=version,
+            record_count=23 if source == "usda" else 1,
+            checksum=first_manager._calculate_checksum({"fixture": version}),
             metadata={},
         )
 
@@ -1705,3 +1694,101 @@ def test_once_worker_exit_contract_and_mode_gate(
         match="unavailable",
     ):
         asyncio.run(scheduler_module._run_worker_once())
+
+
+@pytest.mark.parametrize("action", ["force-update", "rollback"])
+def test_food_writes_require_independent_unambiguous_operator_credentials(
+    client: TestClient,
+    monkeypatch: pytest.MonkeyPatch,
+    action: str,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    from tests.helpers.fast_update_stubs import food_admin_headers
+
+    path = f"/api/v1/admin/{action}"
+    params = {"source": "usda", "target_version": "v1"}
+    service = AsyncMock(side_effect=AssertionError("unauthorized service call"))
+    monkeypatch.setattr(
+        admin_operations,
+        "force_database_update" if action == "force-update" else "rollback_database",
+        service,
+    )
+    key = "synthetic-app-client-key-for-isolation"
+    allowed = food_admin_headers(monkeypatch, key=key)
+    app = ("X-API-Key", key)
+    auth = ("Authorization", allowed["Authorization"])
+    wrong = ("authorization", "Bearer " + "z" * 38)
+    bad_key = ("x-api-key", "different")
+    monkeypatch.setenv("ALLOW_DEV_API_KEY_NORMALIZE", "true")
+
+    def deny(headers: list[tuple[str, str]]) -> None:
+        response = client.post(path, headers=headers, params=params)
+        assert response.status_code == 403
+        assert response.headers["content-type"].startswith("application/json")
+        assert response.json() == {"detail": "Forbidden"}
+        service.assert_not_awaited()
+
+    for headers in (
+        [app],
+        [auth],
+        [bad_key, auth],
+        [app, wrong],
+        [app, bad_key, auth],
+        [bad_key, app, auth],
+        [app, app, auth],
+        [app, auth, wrong],
+        [app, wrong, auth],
+        [app, auth, auth],
+        [("X-API-Key", key.replace("-", "_")), auth],
+        [("X-API-Key", key + ",other"), auth],
+        [app, ("Authorization", auth[1] + ",other")],
+        [app, ("Authorization", "Basic " + key)],
+        [app, ("Authorization", "Bearer  " + key)],
+    ):
+        deny(headers)
+    for raw_headers in (
+        [(b"x-api-key", b"invalid-\xff"), (b"authorization", auth[1].encode("ascii"))],
+        [(b"x-api-key", key.encode("ascii")), (b"authorization", b"Bearer " + b"\xff" * 32)],
+    ):
+        response = client.post(path, headers=raw_headers, params=params)
+        assert response.status_code == 403
+        assert response.headers["content-type"].startswith("application/json")
+        assert response.json() == {"detail": "Forbidden"}
+        service.assert_not_awaited()
+    for token in ("", " ", "short", key, key.replace("-", "_"), "x" * 257, "é" * 32):
+        monkeypatch.setenv("FOOD_UPDATE_ADMIN_TOKEN", token)
+        deny([app, auth])
+    for same in (key, key.replace("-", "_")):
+        monkeypatch.setenv("FOOD_UPDATE_ADMIN_TOKEN", same)
+        deny([app, ("Authorization", "Bearer " + same)])
+    monkeypatch.delenv("FOOD_UPDATE_ADMIN_TOKEN")
+    deny([app, auth])
+    monkeypatch.setenv("FOOD_UPDATE_ADMIN_TOKEN", auth[1].split()[1])
+    monkeypatch.delenv("API_KEY")
+    deny([app, auth])
+    assert key not in caplog.text and auth[1].split()[1] not in caplog.text
+
+
+@pytest.mark.parametrize("action", ["force-update", "rollback"])
+def test_operator_authorized_contention_keeps_existing_http_contract(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch, action: str
+) -> None:
+    from tests.helpers.fast_update_stubs import food_admin_headers
+
+    failure = HTTPException(status_code=409, detail="update_already_in_progress")
+    service = AsyncMock(side_effect=failure)
+    monkeypatch.setattr(
+        admin_operations,
+        "force_database_update" if action == "force-update" else "rollback_database",
+        service,
+    )
+    path = f"/api/v1/admin/{action}"
+    response = client.post(
+        path,
+        params={"source": "usda", "target_version": "v1"},
+        headers=food_admin_headers(monkeypatch),
+    )
+    assert response.status_code == 409
+    assert response.headers["content-type"].startswith("application/json")
+    assert response.json() == {"detail": "update_already_in_progress"}
+    service.assert_awaited_once()

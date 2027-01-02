@@ -7,12 +7,21 @@ Targets ~40 lines in update_manager.py (15% coverage) and unified_db.py (19% cov
 import asyncio
 import json
 import tempfile
+from dataclasses import asdict
 from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock, patch
+
 import pytest
 
 from core.food_apis.update_manager import DatabaseUpdateManager, UpdateResult
-from core.food_apis.unified_db import UnifiedFoodDatabase
+from core.food_apis.unified_db import (
+    COMMON_FOODS_CACHE_SCHEMA_VERSION,
+    COMMON_FOODS_MANIFEST,
+    COMMON_FOODS_MANIFEST_VERSION,
+    CommonFoodsCacheAdmissionError,
+    UnifiedFoodDatabase,
+    UnifiedFoodItem,
+)
 
 
 class TestFoodAPIsUpdatePipelineBasic:
@@ -54,14 +63,20 @@ class TestFoodAPIsUpdatePipelineBasic:
             mock_logger.error.assert_called_once()
             assert "Error loading versions" in str(mock_logger.error.call_args)
 
-    def test_update_manager_save_versions_error_mock_path(self, update_manager):
+    def test_update_manager_save_versions_error_mock_path(
+        self,
+        update_manager: DatabaseUpdateManager,
+    ) -> None:
         """Test save_versions with write error using mock (lines 171-172)."""
-        # Mock open to raise error during write
-        with patch("builtins.open", side_effect=OSError("Write error")):
-            with patch("core.food_apis.update_manager.logger") as mock_logger:
+        with patch(
+            "core.food_apis.update_manager.json.dump",
+            side_effect=OSError("Write error"),
+        ):
+            with pytest.raises(
+                CommonFoodsCacheAdmissionError,
+                match="Database versions publication failed",
+            ):
                 update_manager._save_versions()
-                mock_logger.error.assert_called_once()
-                assert "Error saving versions" in str(mock_logger.error.call_args)
 
     def test_check_for_updates_usda_error(self, update_manager: DatabaseUpdateManager) -> None:
         """Test check_for_updates with USDA error (lines 194-195)."""
@@ -311,7 +326,6 @@ class TestFoodAPIsUpdatePipeline:
         """Test _update_usda_database with old data load error (lines 396-399)."""
         # Set up a current version so _load_backup gets called
         from core.food_apis.update_manager import DatabaseVersion
-        from core.food_apis.unified_db import UnifiedFoodItem
 
         current_version = DatabaseVersion(
             source="usda",
@@ -337,7 +351,74 @@ class TestFoodAPIsUpdatePipeline:
             availability_regions=["US"],
             source="usda",
             source_id="12345",
+            category="Fixture",
+            nutrition_inputs=[
+                {
+                    "source": "usda",
+                    "record_id": "12345",
+                    "version_ref": "2019-04-01",
+                    "nutrients": {
+                        "protein_g": 10.0,
+                        "carbs_g": 20.0,
+                        "fat_g": 5.0,
+                        "calories": 100.0,
+                    },
+                    "raw_payload": {"data_type": "SR Legacy"},
+                }
+            ],
+            nutrition_provenance={
+                "protein_g": "usda",
+                "carbs_g": "usda",
+                "fat_g": "usda",
+                "calories": "usda",
+            },
+            nutrition_nutrient_confidence={
+                "protein_g": 0.7,
+                "carbs_g": 0.7,
+                "fat_g": 0.7,
+                "calories": 0.7,
+            },
+            nutrition_confidence=0.7,
         )
+        established_foods = {
+            standard_name: UnifiedFoodItem(
+                name=standard_name,
+                source="USDA FoodData Central",
+                nutrients_per_100g={"protein_g": 1.0},
+                source_id=str(COMMON_FOODS_MANIFEST[standard_name]),
+                cost_per_100g=1.0,
+                tags=["fixture"],
+                availability_regions=["US"],
+                category="Fixture",
+                nutrition_inputs=[
+                    {
+                        "source": "usda",
+                        "record_id": str(COMMON_FOODS_MANIFEST[standard_name]),
+                        "version_ref": "2019-04-01",
+                        "nutrients": {"protein_g": 1.0},
+                        "raw_payload": {"data_type": "SR Legacy"},
+                    }
+                ],
+                nutrition_provenance={"protein_g": "usda"},
+                nutrition_nutrient_confidence={"protein_g": 0.7},
+                nutrition_confidence=0.7,
+            )
+            for index, standard_name in enumerate(COMMON_FOODS_MANIFEST)
+        }
+        cache_file = update_manager.unified_db.cache_dir / "common_foods.json"
+        cache_file.write_text(
+            json.dumps(
+                {
+                    "schema_version": COMMON_FOODS_CACHE_SCHEMA_VERSION,
+                    "manifest_version": COMMON_FOODS_MANIFEST_VERSION,
+                    "items": {name: asdict(food) for name, food in established_foods.items()},
+                }
+            ),
+            encoding="utf-8",
+        )
+        canonical_mapping = {name: asdict(food) for name, food in established_foods.items()}
+        current_version.record_count = len(canonical_mapping)
+        current_version.checksum = update_manager._calculate_checksum(canonical_mapping)
 
         # Mock get_common_foods_database to return minimal data with proper type
         with patch.object(
@@ -378,7 +459,8 @@ class TestFoodAPIsUpdatePipeline:
                 # Should handle error gracefully (lines 438-450)
                 assert result.success is False
                 assert result.errors, "Expected non-empty errors list"
-                assert "API connection error" in result.errors[0]
+                assert result.errors == ["food_database_update_failed"]
+                assert "API connection error" not in str(mock_logger.mock_calls)
                 mock_logger.error.assert_called()
                 # Check actual log message format (uses %s placeholders)
                 error_calls = [str(c) for c in mock_logger.error.call_args_list]
@@ -414,7 +496,8 @@ class TestFoodAPIsUpdatePipeline:
                 # Should handle error during processing (lines 588-597)
                 assert result.success is False
                 assert result.errors, "Expected non-empty errors list"
-                assert "Backup creation error" in result.errors[0]
+                assert result.errors == ["food_database_update_failed"]
+                assert "Backup creation error" not in str(mock_logger.mock_calls)
 
 
 class TestUnifiedFoodDatabase:

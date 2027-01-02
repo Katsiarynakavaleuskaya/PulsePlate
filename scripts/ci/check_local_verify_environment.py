@@ -18,7 +18,7 @@ import importlib
 import importlib.util
 import re
 import os
-import subprocess  # nosec B404: subprocess is required for bounded local guard execution (remove-by: 2027-01-01, ref: PR-1243)
+import subprocess  # nosec B404: local verification runs a separate interpreter for the repository guard (remove-by: 2027-03-31, ref: PR-2269)
 import sys
 from dataclasses import dataclass
 from pathlib import Path
@@ -98,7 +98,7 @@ def collect_unexpected_startup_hooks() -> list[StartupHookFinding]:
         raise RuntimeError("Local startup guard interpreter is unavailable.")
     python = str(executable.invocation_path)
     try:
-        result = subprocess.run(  # nosec B603: argv uses fixed repo-local Python and guard paths only (remove-by: 2027-01-01, ref: PR-1243)
+        result = subprocess.run(  # nosec B603: selected Python and fixed repository guard path, no shell (remove-by: 2027-03-31, ref: PR-2269)
             [python, "-P", "-S", str(expected_guard), "--python-executable", python],
             cwd=REPO_ROOT,
             env=guard._startup_probe_environment(),

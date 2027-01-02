@@ -2,32 +2,15 @@
 These tests focus on exercising the main functions to quickly improve coverage percentages.
 """
 
-import asyncio
 import os
 import tempfile
-from collections.abc import Callable, Coroutine
 from datetime import datetime, timedelta
-from functools import wraps
 from pathlib import Path
-from typing import ParamSpec, TypeVar
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
-_P = ParamSpec("_P")
-_T = TypeVar("_T")
-
-
-def _sync_async_test(
-    test_function: Callable[_P, Coroutine[object, object, _T]],
-) -> Callable[_P, _T]:
-    """Run one coroutine test in its own function-scoped event loop."""
-
-    @wraps(test_function)
-    def wrapped(*args: _P.args, **kwargs: _P.kwargs) -> _T:
-        return asyncio.run(test_function(*args, **kwargs))
-
-    return wrapped
+from tests.helpers.fast_update_stubs import sync_async_test as _sync_async_test
 
 
 @pytest.fixture(autouse=True)
@@ -124,7 +107,7 @@ class TestDatabaseUpdateManager:
             assert manager.cache_dir.exists()
             assert isinstance(manager.versions, dict)
 
-    def test_database_version_operations(self):
+    def test_database_version_operations(self) -> None:
         """Test database version tracking."""
         from core.food_apis.update_manager import DatabaseUpdateManager, DatabaseVersion
 
@@ -133,20 +116,20 @@ class TestDatabaseUpdateManager:
 
             # Test creating version
             version = DatabaseVersion(
-                source="test",
+                source="openfoodfacts",
                 version="1.0",
                 last_updated=datetime.now().isoformat(),
                 record_count=100,
-                checksum="abc123",
+                checksum=manager._calculate_checksum({"fixture": "v1"}),
                 metadata={},
             )
 
-            manager.versions["test"] = version
+            manager.versions["openfoodfacts"] = version
             manager._save_versions()
 
             # Test loading versions
             manager2 = DatabaseUpdateManager(cache_dir=temp_dir)
-            assert "test" in manager2.versions
+            assert manager2.versions == {"openfoodfacts": version}
 
     @_sync_async_test
     async def test_check_for_updates_basic(self):

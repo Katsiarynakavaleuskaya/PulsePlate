@@ -393,10 +393,14 @@ class TestUnifiedCacheAdmission:
         cache = tmp_path / "common_foods.json"
         cache.write_bytes(raw)
         db = UnifiedFoodDatabase(cache_dir=str(tmp_path))
-        with patch.object(db, "search_food", new_callable=AsyncMock) as search:
+        with (
+            patch.object(db, "search_food", new_callable=AsyncMock) as search,
+            patch.object(db.usda_client, "get_food_details", return_value=None) as details,
+        ):
             with pytest.raises(CommonFoodsCacheAdmissionError):
                 asyncio.run(db.get_common_foods_database())
             search.assert_not_awaited()
+            details.assert_not_awaited()
         assert cache.read_bytes() == raw
         asyncio.run(db.close())
 
@@ -421,7 +425,10 @@ class TestUnifiedCacheAdmission:
                 directory = alias
         db = UnifiedFoodDatabase(cache_dir=str(directory))
         monkeypatch.setattr(unified_db_module, "_unified_db_instance", db)
-        with patch.object(db, "search_food", new_callable=AsyncMock) as search:
+        with (
+            patch.object(db, "search_food", new_callable=AsyncMock) as search,
+            patch.object(db.usda_client, "get_food_details", return_value=None) as details,
+        ):
             if kind == "unreadable":
                 native_open = os.open
 
@@ -435,6 +442,7 @@ class TestUnifiedCacheAdmission:
             with pytest.raises(CommonFoodsCacheAdmissionError):
                 asyncio.run(db.get_common_foods_database())
             search.assert_not_awaited()
+            details.assert_not_awaited()
         asyncio.run(db.close())
 
     def test_regular_path_replaced_by_fifo_before_open_is_rejected(
@@ -455,6 +463,7 @@ class TestUnifiedCacheAdmission:
 
         with (
             patch.object(db, "search_food", new_callable=AsyncMock) as search,
+            patch.object(db.usda_client, "get_food_details", return_value=None) as details,
             patch.object(unified_db_module.os, "open", swap_before_open),
         ):
             path.write_text("{}", encoding="utf-8")
@@ -467,29 +476,24 @@ class TestUnifiedCacheAdmission:
             ):
                 asyncio.run(db.get_common_foods_database())
             search.assert_not_awaited()
+            details.assert_not_awaited()
             assert path.is_fifo()
         asyncio.run(db.close())
 
-    def test_legacy_search_logs_no_slot_name_or_provider_error(
+    def test_unresolved_details_log_no_slot_name_or_provider_error(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
     ) -> None:
         db = UnifiedFoodDatabase(cache_dir=str(tmp_path))
-        item = make_common_food_item(0)
-        item.name = "private-legacy-name"
-        search = AsyncMock(
-            side_effect=[[item], RuntimeError("private-provider-error"), *([[]] * 18)]
-        )
-        monkeypatch.setattr(db, "search_food", search)
+        details = AsyncMock(side_effect=RuntimeError("private-provider-error"))
+        monkeypatch.setattr(db.usda_client, "get_food_details", details)
         monkeypatch.setenv("UNIFIED_DB_COMMON_SLEEP_MS", "0")
         caplog.set_level(logging.INFO, logger=unified_db_module.__name__)
-        assert asyncio.run(db.get_common_foods_database()) == {"chicken_breast": item}
-        assert search.await_count == 20
-        assert "Common-food lookup failed; category=RuntimeError" in caplog.text
-        assert "Saved 1 common foods to cache" in caplog.text
-        search.reset_mock()
-        assert asyncio.run(db.get_common_foods_database()) == {"chicken_breast": item}
-        search.assert_not_awaited()
-        for marker in ("chicken_breast", "salmon", item.name, "private-provider-error"):
+        with pytest.raises(CommonFoodsCacheAdmissionError, match="membership is not exact"):
+            asyncio.run(db.get_common_foods_database())
+        assert details.await_count == 23
+        assert "Common-food row unresolved; category=RuntimeError" in caplog.text
+        assert not (tmp_path / "common_foods.json").exists()
+        for marker in ("chicken_breast", "salmon", "171477", "private-provider-error"):
             assert marker not in caplog.text
         asyncio.run(db.close())
 
@@ -550,11 +554,16 @@ class TestUnifiedCacheAdmission:
         assert str(rejected.value) == diagnostic
         raw = json.dumps(envelope).encode()
         path.write_bytes(raw)
-        with patch.object(db, "search_food", new_callable=AsyncMock) as search:
+        with (
+            patch.object(db, "search_food", new_callable=AsyncMock) as search,
+            patch.object(db.usda_client, "get_food_details", return_value=None) as details,
+        ):
             assert unified_db_module.get_cached_common_foods_snapshot() == {}
-            with pytest.raises(CommonFoodsCacheAdmissionError, match="requires flat rows"):
+            with pytest.raises(CommonFoodsCacheAdmissionError) as local_failure:
                 asyncio.run(db.get_common_foods_database())
+            assert str(local_failure.value) == diagnostic
             search.assert_not_awaited()
+            details.assert_not_awaited()
         assert path.read_bytes() == raw
         asyncio.run(db.close())
 
@@ -573,15 +582,16 @@ class TestUnifiedCacheAdmission:
             patch.object(Path, "unlink", side_effect=OSError("private-unlink")) as remove,
         ):
             db._save_cache()
-            assert not unified_db_module._publish_common_foods_cache(common, {})
+            with pytest.raises(CommonFoodsCacheAdmissionError):
+                db._publish_common_foods_envelope(common, make_common_foods_envelope())
             assert remove.call_count == 2
         assert unified.read_bytes() == b'{"schema_version":"unified-food-cache.v2"}'
         assert common.read_bytes() == b"{}"
         assert "Failed to clean incomplete unified cache file" in caplog.text
-        assert "Failed to clean common-food cache temp file" in caplog.text
+        assert "Common-food temporary cache cleanup failed" in caplog.text
         assert "private-replace" not in caplog.text
         assert "private-unlink" not in caplog.text
-        for prefix in ("unified_food_cache", "common_foods"):
+        for prefix in ("unified_food_cache", "common_foods.json"):
             (leftover,) = tmp_path.glob(f".{prefix}.*.tmp")
             leftover.unlink()
         asyncio.run(db.close())
@@ -854,7 +864,10 @@ class TestUnifiedCacheAdmission:
         db = UnifiedFoodDatabase(cache_dir=str(alias))
         db._memory_cache["search_fixture"] = make_common_food_item(0)
         db._save_cache()
-        assert not unified_db_module._publish_common_foods_cache(alias / "common_foods.json", {})
+        with pytest.raises(CommonFoodsCacheAdmissionError):
+            db._publish_common_foods_envelope(
+                alias / "common_foods.json", make_common_foods_envelope()
+            )
         assert not list(target.iterdir())
         asyncio.run(db.close())
 
@@ -1944,3 +1957,33 @@ def test_get_unified_food_db_partial_initialization_uses_cleanup_algebra(
     assert exc_info.value.__cause__ is None
     assert exc_info.value.__context__ is None
     assert "raw-" not in caplog.text
+
+
+def test_ordinary_cache_never_publishes_more_bytes_than_it_can_reload(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("UNIFIED_DB_SAVE_THROTTLE_MS", "0")
+    db = UnifiedFoodDatabase(cache_dir=str(tmp_path))
+    item = make_common_food_item(0)
+    item.name = "Проверенный продукт"
+    db._memory_cache["search_fixture"] = item
+    db._save_cache()
+    cache = tmp_path / "unified_food_cache.json"
+    original = cache.read_bytes()
+    monkeypatch.setattr(unified_db_module, "_MAX_SNAPSHOT_BYTES", len(original))
+    try:
+        with patch.object(unified_db_module.os, "replace", wraps=os.replace) as publish:
+            db._save_cache()
+            publish.assert_called_once()
+            item.name += "я"
+            db._save_cache()
+            publish.assert_called_once()
+        assert cache.read_bytes() == original
+        assert not list(tmp_path.glob(".unified_food_cache.*.tmp"))
+        warm = UnifiedFoodDatabase(cache_dir=str(tmp_path))
+        try:
+            assert warm._memory_cache["search_fixture"].name == "Проверенный продукт"
+        finally:
+            asyncio.run(warm.close())
+    finally:
+        asyncio.run(db.close())

@@ -3,11 +3,12 @@ Additional tests to cover missing lines in core/food_apis/scheduler.py.
 """
 
 import asyncio
-import os
+from pathlib import Path
 from datetime import datetime, timezone
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
+from tests.helpers.fast_update_stubs import sync_async_test
 
 from core.food_apis.scheduler import (
     DatabaseUpdateScheduler,
@@ -19,10 +20,11 @@ from core.food_apis.scheduler import (
 class TestSchedulerMissingCoverage:
     """Tests to cover missing lines in scheduler.py."""
 
-    def setup_method(self):
-        """Setup test environment"""
-        os.environ["API_KEY"] = "test_key"
-        os.environ["FEATURE_PREMIUM_NUTRITION"] = "true"
+    @pytest.fixture(autouse=True)
+    def isolated_scheduler(self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+        """Keep the real version refresh away from any other test's working cache."""
+        monkeypatch.chdir(tmp_path)
+        monkeypatch.setattr("core.food_apis.scheduler._scheduler_instance", None)
 
     def test_setup_signal_handlers_skipped_in_test_runtime(self):
         """Test _setup_signal_handlers is skipped in test runtime."""
@@ -35,8 +37,8 @@ class TestSchedulerMissingCoverage:
             # EN: In test runtime signal handlers are not set up (early return).
             mock_signal.assert_not_called()
 
-    @pytest.mark.asyncio
-    async def test_start_already_running(self):
+    @sync_async_test
+    async def test_start_already_running(self) -> None:
         """Test start when already running."""
         scheduler = DatabaseUpdateScheduler()
         scheduler.is_running = True
@@ -46,8 +48,8 @@ class TestSchedulerMissingCoverage:
             # Should log warning that scheduler is already running
             mock_logger.warning.assert_called_once()
 
-    @pytest.mark.asyncio
-    async def test_start_success(self):
+    @sync_async_test
+    async def test_start_success(self) -> None:
         """Test start success case."""
         scheduler = DatabaseUpdateScheduler()
 
@@ -60,8 +62,8 @@ class TestSchedulerMissingCoverage:
         # Ensure background task is cleaned up
         await scheduler.stop()
 
-    @pytest.mark.asyncio
-    async def test_stop_not_running(self):
+    @sync_async_test
+    async def test_stop_not_running(self) -> None:
         """Test stop when not running."""
         scheduler = DatabaseUpdateScheduler()
         scheduler.is_running = False
@@ -71,8 +73,8 @@ class TestSchedulerMissingCoverage:
         # is_running should still be False
         assert not scheduler.is_running
 
-    @pytest.mark.asyncio
-    async def test_stop_with_running_task(self):
+    @sync_async_test
+    async def test_stop_with_running_task(self) -> None:
         """Test stop with running task."""
         scheduler = DatabaseUpdateScheduler()
         scheduler.is_running = True
@@ -94,8 +96,8 @@ class TestSchedulerMissingCoverage:
             # Should log that scheduler stopped
             mock_logger.info.assert_called_with("Database update scheduler stopped")
 
-    @pytest.mark.asyncio
-    async def test_update_loop_sleep_path(self):
+    @sync_async_test
+    async def test_update_loop_sleep_path(self) -> None:
         """Test _update_loop sleep path when no updates needed."""
         scheduler = DatabaseUpdateScheduler()
         scheduler.is_running = True
@@ -155,8 +157,8 @@ class TestSchedulerMissingCoverage:
         # Should return True when interval has passed
         assert result is True
 
-    @pytest.mark.asyncio
-    async def test_run_update_check_no_updates_available(self):
+    @sync_async_test
+    async def test_run_update_check_no_updates_available(self) -> None:
         """Test _run_update_check when no updates available."""
         scheduler = DatabaseUpdateScheduler()
 
@@ -168,8 +170,8 @@ class TestSchedulerMissingCoverage:
             # Should log that no updates are available
             mock_logger.info.assert_called_with("No database updates available")
 
-    @pytest.mark.asyncio
-    async def test_run_source_update_success(self):
+    @sync_async_test
+    async def test_run_source_update_success(self) -> None:
         """Test _run_source_update success case."""
         scheduler = DatabaseUpdateScheduler()
 
@@ -196,8 +198,8 @@ class TestSchedulerMissingCoverage:
             # Should log success message
             mock_logger.info.assert_called()
 
-    @pytest.mark.asyncio
-    async def test_run_source_update_failure(self):
+    @sync_async_test
+    async def test_run_source_update_failure(self) -> None:
         """Test _run_source_update failure case."""
         scheduler = DatabaseUpdateScheduler()
 
@@ -267,8 +269,8 @@ class TestSchedulerMissingCoverage:
             # Should log warning message
             mock_logger.warning.assert_called()
 
-    @pytest.mark.asyncio
-    async def test_force_update_all_sources_path(self):
+    @sync_async_test
+    async def test_force_update_all_sources_path(self) -> None:
         """Test force_update with all sources path."""
         scheduler = DatabaseUpdateScheduler()
 
@@ -305,8 +307,8 @@ class TestSchedulerMissingCoverage:
         # Should handle None last_update_check gracefully
         assert status["scheduler"]["last_update_check"] is None
 
-    @pytest.mark.asyncio
-    async def test_start_background_updates_already_running(self):
+    @sync_async_test
+    async def test_start_background_updates_already_running(self) -> None:
         """Test start_background_updates when already running."""
         # First call to get the global instance
         from core.food_apis.scheduler import get_update_scheduler
@@ -319,8 +321,8 @@ class TestSchedulerMissingCoverage:
             # Should not start if already running
             mock_logger.info.assert_not_called()
 
-    @pytest.mark.asyncio
-    async def test_stop_background_updates_not_running(self):
+    @sync_async_test
+    async def test_stop_background_updates_not_running(self) -> None:
         """Test stop_background_updates when not running."""
         # First call to get the global instance
         from core.food_apis.scheduler import get_update_scheduler

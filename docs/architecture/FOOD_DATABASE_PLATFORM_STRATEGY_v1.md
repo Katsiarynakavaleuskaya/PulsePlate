@@ -170,10 +170,24 @@ swapped entries. Fortified and unfortified milk, salted and unsalted lentils
 and black beans require an explicit variant. The automatic booster excludes
 those choices (`core/menu_engine.py:635`).
 
-Enable v2 acquisition only together with the matching update manager, scheduler,
-source-specific backups and rollback. Verify each record by ID without using
-ordinary search or OFF. Keep the previous compatible snapshot if replacement
-fails. Existing older snapshots require an explicit migration decision.
+The scheduler decides when a refresh is due under the existing update lease
+(`core/food_apis/scheduler.py:223`). The writer requests each USDA detail by
+ID and validates the complete snapshot. Manual USDA force only inspects local
+data. The weekly menu never requests a refresh. Flat, legacy and malformed
+snapshots require explicit recovery before the writer can replace them.
+
+Cooperating local writers lock the same cache directory through version
+publication and recovery (`core/food_apis/unified_db.py:300`). Each file
+uses a separate same-directory atomic replacement. A failed metadata write
+triggers bounded restoration of earlier bytes. Loss of the process between
+replacements or a failure during restoration can leave inconsistent state.
+Stop updates and verify the retained source, record count and checksum before
+recovery. Weekly reads return the existing unavailable-data result while
+a writer holds the directory. This avoids using an uncommitted file or
+waiting for an upstream request. Keep the previously active version when
+retention allows a single historical restore point. OFF uses independent
+validated snapshots (`tests/edges/test_food_snapshot_recovery.py:1148`,
+`tests/edges/test_food_snapshot_recovery.py:3467`).
 
 ---
 

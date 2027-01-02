@@ -187,7 +187,7 @@ def _object(value: Any, *, label: str) -> Mapping[str, Any]:
 def _integer(value: Any, *, label: str, maximum: int = MAX_COUNT) -> int:
     if isinstance(value, bool) or not isinstance(value, int) or not 0 <= value <= maximum:
         raise CreativeCodeLifecycleBayesianShadowError(f"{label} must be a bounded integer")
-    return cast(int, value)
+    return value
 
 
 def _safe_id(value: Any, *, label: str, asset: bool = False) -> str:

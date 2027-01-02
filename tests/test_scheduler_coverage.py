@@ -3,11 +3,12 @@ Additional tests to improve coverage for scheduler.py to reach 97%+.
 """
 
 import asyncio
-import os
+from pathlib import Path
 from datetime import datetime, timezone
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
+from tests.helpers.fast_update_stubs import sync_async_test
 
 from core.food_apis.scheduler import (
     DatabaseUpdateScheduler,
@@ -21,10 +22,11 @@ from core.food_apis.update_manager import UpdateResult
 class TestSchedulerCoverage:
     """Additional tests to improve coverage for DatabaseUpdateScheduler."""
 
-    def setup_method(self):
-        """Setup test environment"""
-        os.environ["API_KEY"] = "test_key"
-        os.environ["FEATURE_PREMIUM_NUTRITION"] = "true"
+    @pytest.fixture(autouse=True)
+    def isolated_scheduler(self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+        """Keep the real version refresh away from any other test's working cache."""
+        monkeypatch.chdir(tmp_path)
+        monkeypatch.setattr("core.food_apis.scheduler._scheduler_instance", None)
 
     def test_setup_signal_handlers_exception(self):
         """Test signal handler setup with exception."""
@@ -39,8 +41,8 @@ class TestSchedulerCoverage:
             scheduler._setup_signal_handlers()
             # Should log warning (we can't easily test logging, but at least it shouldn't crash)
 
-    @pytest.mark.asyncio
-    async def test_update_loop_cancelled_error(self):
+    @sync_async_test
+    async def test_update_loop_cancelled_error(self) -> None:
         """Test update loop handling of CancelledError."""
         scheduler = DatabaseUpdateScheduler()
         scheduler.is_running = True
@@ -61,8 +63,8 @@ class TestSchedulerCoverage:
                 # Should not crash
                 await scheduler._update_loop()
 
-    @pytest.mark.asyncio
-    async def test_update_loop_general_exception(self):
+    @sync_async_test
+    async def test_update_loop_general_exception(self) -> None:
         """Test update loop handling of general exceptions."""
         scheduler = DatabaseUpdateScheduler()
         scheduler.is_running = True
@@ -93,8 +95,8 @@ class TestSchedulerCoverage:
                 except asyncio.CancelledError:
                     pass
 
-    @pytest.mark.asyncio
-    async def test_run_update_check_exception(self):
+    @sync_async_test
+    async def test_run_update_check_exception(self) -> None:
         """Test run_update_check handling of exceptions."""
         scheduler = DatabaseUpdateScheduler()
 
@@ -104,8 +106,8 @@ class TestSchedulerCoverage:
         # Should not crash
         await scheduler._run_update_check()
 
-    @pytest.mark.asyncio
-    async def test_run_source_update_exception(self):
+    @sync_async_test
+    async def test_run_source_update_exception(self) -> None:
         """Test _run_source_update handling of exceptions."""
         scheduler = DatabaseUpdateScheduler()
 
@@ -172,8 +174,8 @@ class TestSchedulerCoverage:
         # Should not crash
         scheduler._on_update_complete(failure_result)
 
-    @pytest.mark.asyncio
-    async def test_force_update_specific_source(self):
+    @sync_async_test
+    async def test_force_update_specific_source(self) -> None:
         """Test force_update with specific source."""
         scheduler = DatabaseUpdateScheduler()
 
@@ -197,8 +199,8 @@ class TestSchedulerCoverage:
         assert "test_source" in results
         assert results["test_source"].success is True
 
-    @pytest.mark.asyncio
-    async def test_force_update_all_sources(self):
+    @sync_async_test
+    async def test_force_update_all_sources(self) -> None:
         """Test force_update with all sources."""
         scheduler = DatabaseUpdateScheduler()
 
@@ -267,8 +269,8 @@ class TestSchedulerCoverage:
         assert status["scheduler"]["is_running"] is False
         assert status["scheduler"]["retry_counts"]["test_source"] == 2
 
-    @pytest.mark.asyncio
-    async def test_global_scheduler_functions(self):
+    @sync_async_test
+    async def test_global_scheduler_functions(self) -> None:
         """Test global scheduler functions."""
         # Test get_update_scheduler
         scheduler1 = await get_update_scheduler()

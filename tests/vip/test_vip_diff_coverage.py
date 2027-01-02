@@ -1949,53 +1949,58 @@ class TestTC209VIPDiffCoverage:
         cache_dir = tmp_path / "cache"
         cache_dir.mkdir()
         cache_file = cache_dir / "common_foods.json"
-        old_payload = {"old": _verified_cache_row(name="Old food", source_id="old-1")}
-        new_payload: dict[str, object] = {
-            "new": _verified_cache_row(
-                name="New food",
-                source_id="new-1",
-                iron_mg=4.4,
-            )
-        }
+        old_payload = make_common_foods_envelope(spinach=_verified_cache_row(name="Old food"))
+        new_payload = make_common_foods_envelope(
+            spinach=_verified_cache_row(name="New food", iron_mg=4.4)
+        )
+        cache_file.write_text(json.dumps(old_payload), encoding="utf-8")
+        old_bytes = cache_file.read_bytes()
         instance = cast(UnifiedFoodDatabase, SimpleNamespace(cache_dir=cache_dir))
         monkeypatch.setattr(unified_db_module, "_unified_db_instance", instance)
-        real_link = unified_db_module.os.link
+        real_replace = unified_db_module.os.replace
         observed: dict[str, object] = {}
 
-        def _inspect_link(source: Path, destination: Path) -> None:
+        def _snapshot_items() -> dict[str, object]:
+            return {
+                key: asdict(item)
+                for key, item in unified_db_module.get_cached_common_foods_snapshot().items()
+            }
+
+        def _inspect_replace(source: Path, destination: Path) -> None:
             assert source.parent == destination.parent == cache_dir
-            assert not destination.exists()
+            assert destination == cache_file
+            observed["before"] = _snapshot_items()
             observed["temp"] = json.loads(source.read_text(encoding="utf-8"))
-            real_link(source, destination)
+            real_replace(source, destination)
 
         with monkeypatch.context() as successful_publish:
-            successful_publish.setattr(unified_db_module.os, "link", _inspect_link)
-            assert unified_db_module._publish_common_foods_cache(cache_file, new_payload)
+            successful_publish.setattr(unified_db_module.os, "replace", _inspect_replace)
+            UnifiedFoodDatabase._publish_common_foods_envelope(cache_file, new_payload)
 
-        assert observed == {"temp": new_payload}
-        assert json.loads(cache_file.read_text(encoding="utf-8")) == new_payload
-        assert unified_db_module.get_cached_common_foods_snapshot() == {}
-        assert list(cache_dir.glob(".common_foods.*.tmp")) == []
+        assert observed == {"before": old_payload["items"], "temp": new_payload}
+        assert _snapshot_items() == new_payload["items"]
+        assert list(cache_dir.glob(".common_foods.json.*.tmp")) == []
 
-        cache_file.write_text(json.dumps(old_payload), encoding="utf-8")
-        assert not unified_db_module._publish_common_foods_cache(cache_file, new_payload)
-        assert json.loads(cache_file.read_text(encoding="utf-8")) == old_payload
-        assert unified_db_module.get_cached_common_foods_snapshot() == {}
-        cache_file.unlink()
+        cache_file.write_bytes(old_bytes)
         caplog.clear()
 
-        def _fail_link(_source: object, _destination: object) -> None:
-            raise OSError("secret-link-error")
+        def _fail_replace(_source: object, _destination: object) -> None:
+            raise OSError("secret-replace-error")
 
         with monkeypatch.context() as failed_publish:
-            failed_publish.setattr(unified_db_module.os, "link", _fail_link)
-            assert not unified_db_module._publish_common_foods_cache(cache_file, new_payload)
+            failed_publish.setattr(unified_db_module.os, "replace", _fail_replace)
+            with pytest.raises(
+                unified_db_module.CommonFoodsCacheAdmissionError,
+                match="^Common-food cache publication failed$",
+            ) as failure:
+                UnifiedFoodDatabase._publish_common_foods_envelope(cache_file, new_payload)
 
-        assert not cache_file.exists()
-        assert list(cache_dir.glob(".common_foods.*.tmp")) == []
-        assert "Failed to publish common-food cache" in caplog.text
+        assert isinstance(failure.value.__cause__, OSError)
+        assert cache_file.read_bytes() == old_bytes
+        assert _snapshot_items() == old_payload["items"]
+        assert list(cache_dir.glob(".common_foods.json.*.tmp")) == []
         assert str(cache_file) not in caplog.text
-        assert "secret-link-error" not in caplog.text
+        assert "secret-replace-error" not in caplog.text
         assert "Old food" not in caplog.text
         assert "New food" not in caplog.text
 
@@ -2044,7 +2049,7 @@ class TestTC209VIPDiffCoverage:
         cache_dir.mkdir()
         cache_file = cache_dir / "common_foods.json"
         payload = make_common_foods_envelope(chicken_breast=asdict(usda_unified))
-        cache_file.write_text(json.dumps(payload), encoding="utf-8")
+        UnifiedFoodDatabase._publish_common_foods_envelope(cache_file, payload)
         database = cast(UnifiedFoodDatabase, SimpleNamespace(cache_dir=cache_dir))
         monkeypatch.setattr(unified_db_module, "_unified_db_instance", database)
 
@@ -2061,10 +2066,8 @@ class TestTC209VIPDiffCoverage:
             assert restored.nutrition_inputs
             mixed = make_common_foods_envelope(chicken_breast=asdict(restored))
             with pytest.raises(unified_db_module.CommonFoodsCacheAdmissionError):
-                UnifiedFoodDatabase._validate_common_foods_envelope(mixed)
-            cache_file.write_text(json.dumps(mixed), encoding="utf-8")
-            assert unified_db_module.get_cached_common_foods_snapshot() == {}
-            cache_file.write_bytes(prior_bytes)
+                UnifiedFoodDatabase._publish_common_foods_envelope(cache_file, mixed)
+            assert cache_file.read_bytes() == prior_bytes
             assert unified_db_module.get_cached_common_foods_snapshot() == snapshot
 
     def test_common_food_database_build_uses_atomic_publisher(
@@ -2074,37 +2077,44 @@ class TestTC209VIPDiffCoverage:
     ) -> None:
         cache_dir = tmp_path / "cache"
         cache_dir.mkdir()
-        database = UnifiedFoodDatabase.__new__(UnifiedFoodDatabase)
-        database.cache_dir = cache_dir
-        search_calls = 0
-        verified_item = UnifiedFoodItem(**_verified_cache_row())
+        monkeypatch.setattr(unified_db_module, "USDAClient", Mock)
+        monkeypatch.setattr(unified_db_module, "OFF_AVAILABLE", False)
+        database = UnifiedFoodDatabase(cache_dir=str(cache_dir))
+        manifest = unified_db_module.COMMON_FOODS_MANIFEST
+        calls: list[int] = []
 
-        async def _search_food(
-            _query: str,
-            prefer_source: str = "usda",
-            save_cache: bool = True,
-        ) -> list[UnifiedFoodItem]:
-            nonlocal search_calls
-            del prefer_source
-            assert save_cache is False
-            search_calls += 1
-            return [verified_item] if search_calls == 1 else []
+        async def _details(fdc_id: int) -> USDAFoodItem:
+            calls.append(fdc_id)
+            return USDAFoodItem(
+                fdc_id=fdc_id,
+                description=f"Food {fdc_id}",
+                food_category="Fixture",
+                nutrients_per_100g={"protein_g": 1.0, "carbs_g": 0.0, "iron_mg": 3.3},
+                data_type="SR Legacy",
+                publication_date="2019-04-01",
+            )
 
-        monkeypatch.setattr(database, "search_food", _search_food)
+        monkeypatch.setattr(database.usda_client, "get_food_details", _details)
         monkeypatch.setenv("UNIFIED_DB_COMMON_SLEEP_MS", "0")
-
         built = asyncio.run(database.get_common_foods_database())
 
-        assert len(built) == 1
-        assert next(iter(built.values())) is verified_item
-        assert search_calls == 20
-        assert list(cache_dir.glob(".common_foods.*.tmp")) == []
+        assert len(built) == 23
+        assert calls == list(manifest.values())
+        assert {key: item.source_id for key, item in built.items()} == {
+            key: str(fdc_id) for key, fdc_id in manifest.items()
+        }
+        stored = json.loads((cache_dir / "common_foods.json").read_text(encoding="utf-8"))
+        assert stored == {
+            "schema_version": "common-foods-cache.v2",
+            "manifest_version": "common-foods-manifest.v2",
+            "items": {key: asdict(item) for key, item in built.items()},
+        }
+        assert list(cache_dir.glob(".common_foods.json.*.tmp")) == []
         monkeypatch.setattr(unified_db_module, "_unified_db_instance", database)
         snapshot = unified_db_module.get_cached_common_foods_snapshot()
-        # The old producer still publishes flat rows. The v2 reader rejects them.
-        published = json.loads((cache_dir / "common_foods.json").read_text(encoding="utf-8"))
-        assert published == {key: asdict(item) for key, item in built.items()}
-        assert snapshot == {}
+        assert snapshot == built
+        assert snapshot["spinach"] is not built["spinach"]
+        assert snapshot["spinach"].name == "Food 168462"
 
     @pytest.mark.parametrize(
         "variant",

@@ -42,10 +42,8 @@ class TestSchedulerFinalCoverage:
 
         with patch("core.food_apis.scheduler.logger") as mock_logger:
             asyncio.run(scheduler._run_update_check())
-            mock_logger.error.assert_called_once_with(
-                "Error during update check",
-                exc_info=True,
-            )
+            mock_logger.error.assert_called_once_with("Error during update check")
+            assert "Test error" not in str(mock_logger.mock_calls)
 
     def test_run_source_update_exception_detailed(self) -> None:
         """Test _run_source_update with exception in update_database."""

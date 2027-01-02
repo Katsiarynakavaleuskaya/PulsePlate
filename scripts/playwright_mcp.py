@@ -96,7 +96,7 @@ def _current_node_version(node_bin: str) -> str | None:
         env = {"PATH": os.defpath, "LC_ALL": "C"}
         if os.name == "nt" and os.environ.get("SystemRoot"):
             env["SystemRoot"] = os.environ["SystemRoot"]
-        process = subprocess.run(  # nosec B603: argv uses absolute node path from shutil.which() with fixed diagnostic flags only (remove-by: 2027-01-01, ref: PR-playwright-mcp-node22)
+        process = subprocess.run(  # nosec B603: resolved Node and fixed diagnostic flags, no shell (remove-by: 2027-03-31, ref: PR-2269)
             [str(node), "-p", "process.versions.node"],
             cwd=REPO_ROOT,
             env=env,
@@ -447,7 +447,7 @@ def _run_install_browser() -> int:
     env = {key: value for key, value in os.environ.items() if key.upper() in names}
     env["PATH"] = str(node.parent) + os.pathsep + os.defpath
     try:
-        process = subprocess.run(  # nosec B603: qualified Node runs the locked local Playwright CLI with fixed install arguments (remove-by: 2027-01-01, ref: PR-2491)
+        process = subprocess.run(  # nosec B603: qualified Node executes locked local Playwright CLI with fixed install arguments (remove-by: 2027-03-31, ref: PR-2269)
             [str(node), str(cli), "install", "chromium"],
             cwd=FRONTEND_DIR,
             env=env,
