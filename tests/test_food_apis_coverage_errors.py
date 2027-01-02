@@ -4,6 +4,7 @@ fallback scenarios, and specific uncovered paths.
 Targets ~40 lines in update_manager.py (15% coverage) and unified_db.py (19% coverage).
 """
 
+import asyncio
 import json
 import tempfile
 from pathlib import Path
@@ -62,23 +63,21 @@ class TestFoodAPIsUpdatePipelineBasic:
                 mock_logger.error.assert_called_once()
                 assert "Error saving versions" in str(mock_logger.error.call_args)
 
-    @pytest.mark.asyncio
-    async def test_check_for_updates_usda_error(self, update_manager):
+    def test_check_for_updates_usda_error(self, update_manager: DatabaseUpdateManager) -> None:
         """Test check_for_updates with USDA error (lines 194-195)."""
         # Mock _check_usda_updates to raise exception
         with patch.object(
             update_manager, "_check_usda_updates", side_effect=Exception("USDA API error")
         ):
             with patch("core.food_apis.update_manager.logger") as mock_logger:
-                result = await update_manager.check_for_updates()
+                result = asyncio.run(update_manager.check_for_updates())
 
                 # Should handle error gracefully and continue with OFF
                 assert "usda" not in result or result["usda"] is False
                 mock_logger.error.assert_called()
                 assert "Error checking USDA updates" in str(mock_logger.error.call_args)
 
-    @pytest.mark.asyncio
-    async def test_check_for_updates_off_error(self, update_manager):
+    def test_check_for_updates_off_error(self, update_manager: DatabaseUpdateManager) -> None:
         """Test check_for_updates with OFF error (lines 203-204)."""
         # Mock OFF_AVAILABLE to True and _check_off_updates to raise exception
         with patch("core.food_apis.update_manager.OFF_AVAILABLE", True):
@@ -86,7 +85,7 @@ class TestFoodAPIsUpdatePipelineBasic:
                 update_manager, "_check_off_updates", side_effect=Exception("OFF API error")
             ):
                 with patch("core.food_apis.update_manager.logger") as mock_logger:
-                    result = await update_manager.check_for_updates()
+                    result = asyncio.run(update_manager.check_for_updates())
 
                     # Should handle error gracefully
                     assert "off" not in result or result["off"] is False
@@ -95,29 +94,30 @@ class TestFoodAPIsUpdatePipelineBasic:
                         mock_logger.error.call_args
                     )
 
-    @pytest.mark.asyncio
-    async def test_check_usda_updates_no_current_version(self, update_manager):
+    def test_check_usda_updates_no_current_version(
+        self, update_manager: DatabaseUpdateManager
+    ) -> None:
         """Test _check_usda_updates when no current version exists (line 214)."""
         # Ensure no current version
         update_manager._load_versions = MagicMock(return_value={})
 
-        result = await update_manager._check_usda_updates()
+        result = asyncio.run(update_manager._check_usda_updates())
         # Should return True when no current version (needs update)
         assert result is True
 
-    @pytest.mark.asyncio
-    async def test_check_off_updates_no_current_version(self, update_manager):
+    def test_check_off_updates_no_current_version(
+        self, update_manager: DatabaseUpdateManager
+    ) -> None:
         """Test _check_off_updates when no current version exists (line 231)."""
         # Ensure no current version
         update_manager._load_versions = MagicMock(return_value={})
 
         with patch("core.food_apis.update_manager.OFF_AVAILABLE", True):
-            result = await update_manager._check_off_updates()
+            result = asyncio.run(update_manager._check_off_updates())
             # Should return True when no current version (needs update)
             assert result is True
 
-    @pytest.mark.asyncio
-    async def test_update_database_basic(self, update_manager):
+    def test_update_database_basic(self, update_manager: DatabaseUpdateManager) -> None:
         """Test update_database basic functionality."""
         # Mock successful update
         with patch.object(
@@ -135,7 +135,7 @@ class TestFoodAPIsUpdatePipelineBasic:
                 duration_seconds=0.0,
             ),
         ):
-            result = await update_manager.update_database("usda")
+            result = asyncio.run(update_manager.update_database("usda"))
             # Update should succeed
             assert result.success is True
 
@@ -190,23 +190,21 @@ class TestFoodAPIsUpdatePipeline:
             mock_logger.error.assert_called_once()
             assert "Error loading versions" in str(mock_logger.error.call_args)
 
-    @pytest.mark.asyncio
-    async def test_check_for_updates_usda_error(self, update_manager):
+    def test_check_for_updates_usda_error(self, update_manager: DatabaseUpdateManager) -> None:
         """Test check_for_updates with USDA error (lines 194-195)."""
         # Mock _check_usda_updates to raise exception
         with patch.object(
             update_manager, "_check_usda_updates", side_effect=Exception("USDA API error")
         ):
             with patch("core.food_apis.update_manager.logger") as mock_logger:
-                result = await update_manager.check_for_updates()
+                result = asyncio.run(update_manager.check_for_updates())
 
                 # Should handle error gracefully and continue with OFF
                 assert "usda" not in result or result["usda"] is False
                 mock_logger.error.assert_called()
                 assert "Error checking USDA updates" in str(mock_logger.error.call_args)
 
-    @pytest.mark.asyncio
-    async def test_check_for_updates_off_error(self, update_manager):
+    def test_check_for_updates_off_error(self, update_manager: DatabaseUpdateManager) -> None:
         """Test check_for_updates with OFF error (lines 203-204)."""
         # Mock OFF_AVAILABLE to True and _check_off_updates to raise exception
         with patch("core.food_apis.update_manager.OFF_AVAILABLE", True):
@@ -214,7 +212,7 @@ class TestFoodAPIsUpdatePipeline:
                 update_manager, "_check_off_updates", side_effect=Exception("OFF API error")
             ):
                 with patch("core.food_apis.update_manager.logger") as mock_logger:
-                    result = await update_manager.check_for_updates()
+                    result = asyncio.run(update_manager.check_for_updates())
 
                     # Should handle error gracefully
                     assert "off" not in result or result["off"] is False
@@ -223,29 +221,30 @@ class TestFoodAPIsUpdatePipeline:
                         mock_logger.error.call_args
                     )
 
-    @pytest.mark.asyncio
-    async def test_check_usda_updates_no_current_version(self, update_manager):
+    def test_check_usda_updates_no_current_version(
+        self, update_manager: DatabaseUpdateManager
+    ) -> None:
         """Test _check_usda_updates when no current version exists (line 214)."""
         # Ensure no current version
         update_manager._load_versions = MagicMock(return_value={})
 
-        result = await update_manager._check_usda_updates()
+        result = asyncio.run(update_manager._check_usda_updates())
         # Should return True when no current version (needs update)
         assert result is True
 
-    @pytest.mark.asyncio
-    async def test_check_off_updates_no_current_version(self, update_manager):
+    def test_check_off_updates_no_current_version(
+        self, update_manager: DatabaseUpdateManager
+    ) -> None:
         """Test _check_off_updates when no current version exists (line 231)."""
         # Ensure no current version
         update_manager._load_versions = MagicMock(return_value={})
 
         with patch("core.food_apis.update_manager.OFF_AVAILABLE", True):
-            result = await update_manager._check_off_updates()
+            result = asyncio.run(update_manager._check_off_updates())
             # Should return True when no current version (needs update)
             assert result is True
 
-    @pytest.mark.asyncio
-    async def test_update_database_callback_error(self, update_manager):
+    def test_update_database_callback_error(self, update_manager: DatabaseUpdateManager) -> None:
         """Test update_database with callback error (lines 281-282)."""
 
         def error_callback(result):
@@ -267,12 +266,13 @@ class TestFoodAPIsUpdatePipeline:
                 duration_seconds=0.0,
             ),
         ):
-            result = await update_manager.update_database("usda")
+            result = asyncio.run(update_manager.update_database("usda"))
             # Update should succeed
             assert result.success is True
 
-    @pytest.mark.asyncio
-    async def test_update_usda_database_no_force_same_checksum(self, update_manager):
+    def test_update_usda_database_no_force_same_checksum(
+        self, update_manager: DatabaseUpdateManager
+    ) -> None:
         """Test _update_usda_database with same checksum, no force (line 308)."""
         from core.food_apis.update_manager import DatabaseVersion
 
@@ -297,7 +297,7 @@ class TestFoodAPIsUpdatePipeline:
                 return_value="same_checksum_123",
             ):
                 with patch.object(update_manager, "_create_backup", new=AsyncMock()) as mock_backup:
-                    result = await update_manager._update_usda_database(force=False)
+                    result = asyncio.run(update_manager._update_usda_database(force=False))
 
         assert result is not None
         assert result.success is True
@@ -305,8 +305,7 @@ class TestFoodAPIsUpdatePipeline:
         assert result.records_updated == 0
         mock_backup.assert_awaited_once_with("usda", current_version.version)
 
-    @pytest.mark.asyncio
-    async def test_update_usda_database_old_data_load_error(
+    def test_update_usda_database_old_data_load_error(
         self, update_manager: DatabaseUpdateManager
     ) -> None:
         """Test _update_usda_database with old data load error (lines 396-399)."""
@@ -353,7 +352,7 @@ class TestFoodAPIsUpdatePipeline:
                 side_effect=FileNotFoundError("File not found"),
             ):
                 with patch("core.food_apis.update_manager.logger") as mock_logger:
-                    await update_manager._update_usda_database(force=True)
+                    asyncio.run(update_manager._update_usda_database(force=True))
 
                     # Should log warning about old data load failure (line 399)
                     # Check all warning calls for our expected message
@@ -362,8 +361,7 @@ class TestFoodAPIsUpdatePipeline:
                         "Could not load old data" in call for call in warning_calls
                     ), f"Expected warning not found in: {warning_calls}"
 
-    @pytest.mark.asyncio
-    async def test_update_usda_database_general_error(
+    def test_update_usda_database_general_error(
         self, update_manager: DatabaseUpdateManager
     ) -> None:
         """Test _update_usda_database with general error (lines 438-450)."""
@@ -375,7 +373,7 @@ class TestFoodAPIsUpdatePipeline:
             side_effect=Exception("API connection error"),
         ):
             with patch("core.food_apis.update_manager.logger") as mock_logger:
-                result = await update_manager._update_usda_database()
+                result = asyncio.run(update_manager._update_usda_database())
 
                 # Should handle error gracefully (lines 438-450)
                 assert result.success is False
@@ -386,8 +384,7 @@ class TestFoodAPIsUpdatePipeline:
                 error_calls = [str(c) for c in mock_logger.error.call_args_list]
                 assert any("usda" in call for call in error_calls)
 
-    @pytest.mark.asyncio
-    async def test_update_off_database_error_during_processing(
+    def test_update_off_database_error_during_processing(
         self, update_manager: DatabaseUpdateManager
     ) -> None:
         """Test _update_off_database with processing error (lines 588-597)."""
@@ -412,7 +409,7 @@ class TestFoodAPIsUpdatePipeline:
             side_effect=Exception("Backup creation error"),
         ):
             with patch("core.food_apis.update_manager.logger") as mock_logger:
-                result = await update_manager._update_off_database()
+                result = asyncio.run(update_manager._update_off_database())
 
                 # Should handle error during processing (lines 588-597)
                 assert result.success is False
@@ -442,8 +439,7 @@ class TestUnifiedFoodDatabase:
             # Should handle missing OFF gracefully
             assert unified_db.off_client is None
 
-    @pytest.mark.asyncio
-    async def test_search_foods_usda_error_fallback(self, unified_db: UnifiedFoodDatabase) -> None:
+    def test_search_foods_usda_error_fallback(self, unified_db: UnifiedFoodDatabase) -> None:
         """Test search_food with USDA error gracefully handled (lines 251-261)."""
         # Mock USDA client to raise exception
         with patch.object(
@@ -453,16 +449,16 @@ class TestUnifiedFoodDatabase:
             unified_db.off_client = None
 
             with patch("core.food_apis.unified_db.logger") as mock_logger:
-                result = await unified_db.search_food("test query")
+                result = asyncio.run(unified_db.search_food("test query"))
 
                 # Should handle error gracefully and return empty results
                 assert result == []
-                # Error should be logged with traceback
-                mock_logger.exception.assert_called()
-                assert "Error searching USDA" in str(mock_logger.exception.call_args)
+                mock_logger.error.assert_called_once_with(
+                    "Unified DB USDA search failed; category=%s",
+                    "Exception",
+                )
 
-    @pytest.mark.asyncio
-    async def test_get_food_by_id_cache_load_error(self, unified_db: UnifiedFoodDatabase) -> None:
+    def test_get_food_by_id_cache_load_error(self, unified_db: UnifiedFoodDatabase) -> None:
         """Test get_food_by_id with cache load error (line 190-224)."""
         # Create invalid cache file
         cache_file = unified_db.cache_dir / "unified_food_cache.json"
@@ -473,6 +469,8 @@ class TestUnifiedFoodDatabase:
         mock_usda_item = MagicMock()
         mock_usda_item.description = "Test Food"
         mock_usda_item.fdc_id = 123
+        mock_usda_item.data_type = "Foundation"
+        mock_usda_item.publication_date = "2025-01-01"
         mock_usda_item.nutrients_per_100g = {"protein_g": 10.0, "fat_g": 5.0, "carbs_g": 20.0}
         mock_usda_item._generate_tags.return_value = ["test"]
         mock_usda_item.food_category = "Test Category"
@@ -484,19 +482,18 @@ class TestUnifiedFoodDatabase:
             return_value=mock_usda_item,
         ):
             # get_food_by_id requires source and food_id
-            result = await unified_db.get_food_by_id("usda", "123")
+            result = asyncio.run(unified_db.get_food_by_id("usda", "123"))
 
             # Should handle cache error and fetch from API
             assert result is not None
             assert result.name == "Test Food"
 
-    @pytest.mark.asyncio
-    async def test_get_food_by_id_all_sources_fail(self, unified_db: UnifiedFoodDatabase) -> None:
+    def test_get_food_by_id_all_sources_fail(self, unified_db: UnifiedFoodDatabase) -> None:
         """Test get_food_by_id when all sources fail."""
         # Mock USDA client to return None
         with patch.object(unified_db.usda_client, "get_food_details", return_value=None):
             # get_food_by_id requires source and food_id (use valid int to avoid ValueError)
-            result = await unified_db.get_food_by_id("usda", "99999")
+            result = asyncio.run(unified_db.get_food_by_id("usda", "99999"))
 
             # Should return None when source returns no data
             assert result is None

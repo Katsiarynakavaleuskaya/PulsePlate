@@ -18,6 +18,7 @@ from dataclasses import dataclass
 from numbers import Real
 from typing import Any, Dict, List, Optional
 
+from .food_apis.common_food_manifest import CHOICE_REQUIRED_KEYS
 from .food_apis.unified_db import get_cached_common_foods_snapshot
 from .plate import make_plate
 from .recommendations import (
@@ -630,6 +631,8 @@ def repair_week_plan(
                 availability_regions=list(item.availability_regions),
             )
             for key, item in cached_foods.items()
+            # Only a recipe or an explicit choice can resolve a multi-record group.
+            if key not in CHOICE_REQUIRED_KEYS
         }
         if not resolved_food_db:
             _logger.warning("Auto-repair has no cached booster candidates")

@@ -7,10 +7,13 @@ Covers:
 - Invalid USDA ID (ValueError path)
 """
 
+import asyncio
 import tempfile
 from unittest.mock import AsyncMock
 
 import pytest
+
+from core.food_apis.usda_client import USDAFoodItem
 
 
 class TestUnifiedDbTargetedEdges:
@@ -30,22 +33,15 @@ class TestUnifiedDbTargetedEdges:
         db = unified_db.UnifiedFoodDatabase(cache_dir=temp_cache_dir)
         assert db.off_client is None
 
-    @pytest.mark.asyncio
-    async def test_search_food_memory_cache_hit(self, temp_cache_dir):
+    def test_search_food_memory_cache_hit(self, temp_cache_dir: str) -> None:
         """Ensure cached search result returns without hitting clients."""
         from core.food_apis.unified_db import UnifiedFoodDatabase, UnifiedFoodItem
 
         db = UnifiedFoodDatabase(cache_dir=temp_cache_dir)
 
         # Prepare a cached item under the normalized key
-        cached = UnifiedFoodItem(
-            name="Cached Chicken",
-            nutrients_per_100g={"protein": 31.0},
-            cost_per_100g=2.0,
-            tags=["cached"],
-            availability_regions=["US"],
-            source="USDA FoodData Central",
-            source_id="000",
+        cached = UnifiedFoodItem.from_usda_item(
+            USDAFoodItem(123, "Cached Chicken", None, {"protein_g": 23.0}, "Foundation", None)
         )
         db._memory_cache["search_chicken"] = cached
 
@@ -55,12 +51,12 @@ class TestUnifiedDbTargetedEdges:
             "Should not be called on cache hit"
         )
 
-        results = await db.search_food("CHICKEN")
+        results = asyncio.run(db.search_food("CHICKEN"))
+        db.usda_client.search_foods.assert_not_awaited()
         assert len(results) == 1
         assert results[0].name == "Cached Chicken"
 
-    @pytest.mark.asyncio
-    async def test_get_by_id_invalid_usda_id(self, temp_cache_dir):
+    def test_get_by_id_invalid_usda_id(self, temp_cache_dir: str) -> None:
         """Invalid USDA id should be handled gracefully (ValueError branch)."""
         from core.food_apis.unified_db import UnifiedFoodDatabase
 
@@ -69,23 +65,17 @@ class TestUnifiedDbTargetedEdges:
         db.usda_client = AsyncMock()
         db.usda_client.get_food_details.side_effect = AssertionError("Should not be called")
 
-        result = await db.get_food_by_id("usda", "not-an-int")
+        result = asyncio.run(db.get_food_by_id("usda", "not-an-int"))
+        db.usda_client.get_food_details.assert_not_awaited()
         assert result is None
 
-    @pytest.mark.asyncio
-    async def test_get_by_id_memory_cache_hit(self, temp_cache_dir):
+    def test_get_by_id_memory_cache_hit(self, temp_cache_dir: str) -> None:
         """get_food_by_id should return from memory cache when available."""
         from core.food_apis.unified_db import UnifiedFoodDatabase, UnifiedFoodItem
 
         db = UnifiedFoodDatabase(cache_dir=temp_cache_dir)
-        cached = UnifiedFoodItem(
-            name="Cached Item",
-            nutrients_per_100g={"calories": 100.0},
-            cost_per_100g=1.0,
-            tags=["cached"],
-            availability_regions=["US"],
-            source="USDA FoodData Central",
-            source_id="123",
+        cached = UnifiedFoodItem.from_usda_item(
+            USDAFoodItem(123, "Cached Item", None, {"protein_g": 23.0}, "Foundation", None)
         )
         db._memory_cache["usda_123"] = cached
 
@@ -95,5 +85,6 @@ class TestUnifiedDbTargetedEdges:
             "Should not be called on cache hit"
         )
 
-        res = await db.get_food_by_id("usda", "123")
+        res = asyncio.run(db.get_food_by_id("usda", "123"))
+        db.usda_client.get_food_details.assert_not_awaited()
         assert res is cached

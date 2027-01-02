@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import math
 import re
 from dataclasses import dataclass, field
 from typing import Any, Mapping
@@ -21,6 +22,7 @@ from typing import Any, Mapping
 import httpx
 
 from ..off_nutrition import NutritionInput, resolve_nutrition
+from ._provider_logging import private_provider_request
 from ._testing import is_test_runtime
 from ..test_guards import EXTERNAL_HTTP_BLOCKED_IN_TESTS_MESSAGE
 
@@ -155,7 +157,9 @@ class OFFClient:
             "vitamin-b6_100g": "b6_mg",
         }
 
-    async def search_products(self, query: str, page_size: int = 25) -> list[OFFFoodItem]:
+    async def search_products(
+        self, query: str, page_size: int = 25, *, strict: bool = False
+    ) -> list[OFFFoodItem]:
         """Search products by name.
 
         RU: Поиск продуктов по названию.
@@ -164,6 +168,8 @@ class OFFClient:
         Args:
             query: Search query (e.g., "chocolate")
             page_size: Number of results to return (max 100)
+            strict: For enrichment, raise a sanitized error on failure so only
+                a confirmed empty product list is treated as a cacheable miss.
 
         Returns:
             List of OFFFoodItem objects
@@ -180,30 +186,49 @@ class OFFClient:
                 ),
             }
 
-            response = await self.client.get(url, params=params)
+            with private_provider_request():
+                response = await self.client.get(url, params=params)
             response.raise_for_status()
             data = response.json()
 
+            rows = data.get("products")
+            if not isinstance(rows, list):
+                raise ValueError("Invalid OFF product list")
             products = []
-            for product_data in data.get("products", []):
+            for product_data in rows:
                 food_item = self._parse_product_item(product_data)
-                if food_item:
+                if food_item and (not strict or food_item.nutrients_per_100g):
                     products.append(food_item)
+            if strict and rows and not products:
+                raise ValueError("No usable OFF enrichment rows")
 
-            logger.info(f"Found {len(products)} products for query: {query}")
+            logger.info(
+                "OFF request succeeded; operation=search_products; result_count=%d",
+                len(products),
+            )
             return products
 
-        except Exception as e:
+        except Exception as exc:
             # RU: Блокировка сети в тестах — ожидаемая ветка (guard), не ошибка.
             # EN: Network blocked in tests is expected (guard), avoid ERROR noise in CI.
-            error_msg = str(e)
+            error_msg = str(exc)
             # RU: Проверяем строку из network guard в tests/conftest.py (fixture _block_external_network_in_ci).
             # EN: Check for string from network guard in tests/conftest.py (fixture _block_external_network_in_ci).
             if EXTERNAL_HTTP_BLOCKED_IN_TESTS_MESSAGE in error_msg and is_test_runtime():
-                logger.debug("OFF search blocked in tests for %r: %s", query, e)
+                logger.debug(
+                    "OFF request blocked; operation=search_products; category=%s",
+                    type(exc).__name__,
+                )
             else:
-                logger.error("Error searching Open Food Facts products for %r: %s", query, e)
-            return []
+                logger.error(
+                    "OFF request failed; operation=search_products; category=%s",
+                    type(exc).__name__,
+                )
+            if not strict:
+                return []
+
+        # Raise outside the handler so the original request cannot leak via __context__.
+        raise RuntimeError("OFF enrichment unavailable")
 
     async def get_product_details(self, barcode: str) -> OFFFoodItem | None:
         """Get detailed product information by barcode.
@@ -226,30 +251,40 @@ class OFFClient:
                 )
             }
 
-            response = await self.client.get(url, params=params)
+            with private_provider_request():
+                response = await self.client.get(url, params=params)
             response.raise_for_status()
             data = response.json()
 
             if data.get("status") == 1:  # Product found
-                return self._parse_product_item(data.get("product", {}))
+                food_item = self._parse_product_item(data.get("product", {}))
+                logger.info(
+                    "OFF request succeeded; operation=get_product_details; result_count=%d",
+                    int(food_item is not None),
+                )
+                return food_item
 
-        except Exception as e:
+        except Exception as exc:
             # RU: Блокировка сети в тестах — ожидаемая ветка (guard), не ошибка.
             # EN: Network blocked in tests is expected (guard), avoid ERROR noise in CI.
-            error_msg = str(e)
+            error_msg = str(exc)
             # RU: Проверяем строку из network guard в tests/conftest.py (fixture _block_external_network_in_ci).
             # EN: Check for string from network guard in tests/conftest.py (fixture _block_external_network_in_ci).
             if EXTERNAL_HTTP_BLOCKED_IN_TESTS_MESSAGE in error_msg and is_test_runtime():
-                logger.debug("OFF product details blocked in tests for %r: %s", barcode, e)
+                logger.debug(
+                    "OFF product details blocked in tests; "
+                    "operation=get_product_details; category=%s",
+                    type(exc).__name__,
+                )
             else:
                 logger.error(
-                    "Error getting Open Food Facts product details for barcode %r: %s",
-                    barcode,
-                    e,
+                    "OFF request failed; operation=get_product_details; category=%s",
+                    type(exc).__name__,
                 )
             return None
 
         # Explicitly return None when product is not found
+        logger.info("OFF request succeeded; operation=get_product_details; result_count=0")
         return None
 
     def _parse_product_item(self, product_data: dict[str, Any]) -> OFFFoodItem | None:
@@ -260,7 +295,7 @@ class OFFClient:
         """
         try:
             code = product_data.get("code", "")
-            if not code:
+            if not isinstance(code, str) or not code.strip():
                 return None
 
             product_name = product_data.get("product_name", "").strip()
@@ -273,21 +308,29 @@ class OFFClient:
                 raise TypeError("nutriments must be a mapping")
             mapped_nutrients: dict[str, float] = {}
 
-            for off_nutrient, standard_name in self.nutrient_mapping.items():
-                value = nutrients_raw.get(off_nutrient)
-                if value is not None and isinstance(value, (int, float)):
-                    mapped_nutrients[standard_name] = float(value)
+            raw_payload: dict[str, float | int | str | None] = {}
+            for key, value in nutrients_raw.items():
+                if value is None or isinstance(value, str):
+                    raw_payload[key] = value
+                elif type(value) in (int, float):
+                    try:
+                        if math.isfinite(value):
+                            raw_payload[key] = value
+                    except OverflowError:
+                        continue
 
+            for off_nutrient, standard_name in self.nutrient_mapping.items():
+                scalar = raw_payload.get(off_nutrient)
+                if isinstance(scalar, (int, float)):
+                    mapped_nutrients[standard_name] = float(scalar)
+
+            last_modified_t = product_data.get("last_modified_t")
             nutrition_input = NutritionInput(
-                source="estimate",
+                source="off",
                 nutrients=mapped_nutrients,
                 record_id=code,
-                version_ref=str(product_data.get("last_modified_t") or ""),
-                raw_payload={
-                    key: value
-                    for key, value in nutrients_raw.items()
-                    if value is None or isinstance(value, (int, float, str))
-                },
+                version_ref=str(last_modified_t) if last_modified_t else None,
+                raw_payload=raw_payload,
             )
             resolution = resolve_nutrition(inputs=[nutrition_input])
             nutrients_per_100g = dict(resolution.nutrients)
@@ -342,8 +385,11 @@ class OFFClient:
                 nutrition_confidence=resolution.confidence,
             )
 
-        except Exception as e:
-            logger.error(f"Error parsing Open Food Facts product data: {e}")
+        except Exception as exc:
+            logger.error(
+                "OFF item parse failed; operation=parse_product_item; category=%s",
+                type(exc).__name__,
+            )
             return None
 
     async def get_multiple_products(self, barcodes: list[str]) -> list[OFFFoodItem]:
@@ -359,10 +405,18 @@ class OFFClient:
         valid_results: list[OFFFoodItem] = []
         for result in results:
             if isinstance(result, BaseException):
-                logger.error(f"Error fetching product: {result}")
+                logger.error(
+                    "OFF batch item failed; operation=get_multiple_products; category=%s",
+                    type(result).__name__,
+                )
             elif result is not None:
                 valid_results.append(result)
 
+        logger.info(
+            "OFF batch completed; operation=get_multiple_products; result_count=%d; batch_count=%d",
+            len(valid_results),
+            len(barcodes),
+        )
         return valid_results
 
     def _is_event_loop_closed(self, error: RuntimeError) -> bool:
@@ -400,9 +454,12 @@ class OFFClient:
         """Close the HTTP client."""
         try:
             await self.client.aclose()
-        except RuntimeError as e:
+        except RuntimeError as exc:
             # Only suppress if it's an event loop closure error
-            if self._is_event_loop_closed(e):
-                logger.debug("RuntimeError during client close (event loop closed): %s", e)
+            if self._is_event_loop_closed(exc):
+                logger.debug(
+                    "OFF close suppressed; operation=close; category=%s",
+                    type(exc).__name__,
+                )
             else:
                 raise
